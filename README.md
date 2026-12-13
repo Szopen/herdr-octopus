@@ -81,6 +81,7 @@ Click **Overview** in the editor, run monitor or Fleet, or press **Ctrl+Shift+H*
 - **Click a member card** to set its instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
 - **Click a step’s role** to replace it or create a type. Check the step instructions: changing roles preserves the instructions and resets its profile. Click the model beside the role to customize only that step. Team profiles do not leak into flows.
 - **Model priority:** agent override → project default → machine default. The picker queries the selected machine’s OMP catalog. Launches use `--model` and, when specified, `--thinking`. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
+- **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in OMP on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. Parallel flow stages expose only MCP tools declared read-only. OMP approvals and server permissions still apply.
 
 ## Distributed flows
 
@@ -135,6 +136,7 @@ Octopus runs local programs and can run programs on selected remote hosts throug
 ## Troubleshooting and verification
 
 - **The manager only writes a plan:** use **Team**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
+- **An existing team still shows an old tool error:** OMP loads extensions at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.
 - **No model or missing skill:** check OMP sign-in and `omp models --json --no-extensions` on the target. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
 - **Missing report:** open the step’s terminal and check for an approval, cancellation or error. Only a completed final response becomes a handoff.
 - **Missing panel or template:** run `hc templates --json` and `herdr-app check` on each installed mod folder. Check `herdr-app status` for loading errors. Verify that the installer and the running app use the same home directories.

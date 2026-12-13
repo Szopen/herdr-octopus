@@ -286,7 +286,7 @@ export default class Workshop extends View {
       const args = await Promise.all(jobs.map(async job => {
         const s = job.step, h = hosts[s.host];
         const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
-        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,{project:defaults[s.host],type:s.type});
+        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,{project:defaults[s.host],type:s.type,parallel:group.length>1});
         return launchArgs(job, flow, handoff, command);
       }));
       const next = { ...flow, defaults, rounds: [...flow.rounds, jobs] };
@@ -369,7 +369,8 @@ export default class Workshop extends View {
         .bg(lead?t.selected:t.surface).hover(s=>s.bg(t.hover)).tooltip(`${m.brief}\n${choice.model} · ${p?.model?'Model override':'Project model'}\nEdit profile`)
         .on_click((_,cx)=>{this.editProfile(cx,m,true);cx.notify();})
         .child(row().child(slot(text(m.title,lead?t.accent:t.foreground,13).font_semibold()))
-          .child(text(lead?'Dispatch':canEdit({...m,profile:p})?'Can edit':'Read only',lead?t.accent:t.muted,11)))
+          .when(Boolean(p?.mcp ?? hosts[this.host].mcp),el=>el.child(text('MCP',t.accent,11)))
+          .child(text(lead?'Dispatch':canEdit({...m,profile:p})?'Can edit':'File reads',lead?t.accent:t.muted,11)))
         .child(row().child(slot(text(modelTitle(choice),p?.model?t.accent:t.muted,11.5))).child(text('Edit  ›',t.muted,11)));
     });
     const rows=[];

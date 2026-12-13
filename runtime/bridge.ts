@@ -1,23 +1,18 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent';
+import { bindRoleTools } from './access.mjs';
 
 // Loaded by Octopus role commands. Ordinary OMP sessions never write these reports.
 export default function bridge(pi: ExtensionAPI) {
   let job = '';
   let delivered = false;
-  // MCP servers can register tools after --tools is evaluated. Keep the role
-  // allowlist in force for late registrations as well.
+  pi.registerFlag('octopus-mcp', {type:'string', default:'off', description:'Octopus MCP access: off, read or all'});
   const index = process.argv.findIndex(arg => arg==='--tools' || arg.startsWith('--tools='));
   if (index >= 0) {
     const arg = process.argv[index];
     const permitted = new Set((arg==='--tools' ? process.argv[index+1] || '' : arg.slice('--tools='.length)).split(',').filter(Boolean));
-    pi.on('session_start', async () => {
-      await pi.setActiveTools(pi.getActiveTools().filter(name => permitted.has(name)));
-    });
-    pi.on('tool_call', event => {
-      if (!permitted.has(event.toolName)) return { block: true, reason: 'This tool is outside the Octopus role’s allowlist.' };
-    });
+    bindRoleTools(pi,permitted);
   }
   const git = {
     status: ['status', '--short', '--branch', '--untracked-files=normal'],

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
-const runtimeFiles = ['bridge.ts', 'team.ts', 'dispatch.mjs', 'sync.mjs'];
+const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs'];
 const roles = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', 'opinion', 'lead'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {
@@ -25,6 +25,8 @@ Global options:
                  Ctrl+Shift+H (Overview) only where free in an existing
                  Herdr keys.json (Cmd on macOS).
   --automations  Copy the three disabled starter automations on this computer.
+  --mcp          Enable configured OMP MCP tools for agents on all hosts by
+                 default. Profiles can opt out. Parallel flow steps are read-only.
   --mutagen PATH Use this local Mutagen executable for optional sync.
 
 Per-host options (before --remote: local; after: the last named remote):
@@ -54,7 +56,7 @@ function parseArgs(args) {
   let host = local;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (flag === '--keys' || flag === '--automations') {
+    if (flag === '--keys' || flag === '--automations' || flag === '--mcp') {
       options[flag.slice(2)] = true;
       continue;
     }
@@ -246,7 +248,8 @@ function template(role, host) {
   if (!marker.test(text)) throw new Error(`Invalid command in templates/octopus-${role}.md.`);
   const args = [...(host.on ? ['/usr/bin/env', `PATH=${host.path}`] : []), host.omp].map(templateArg).join(' ');
   const effort = host.effort ? ` --thinking ${templateArg(host.effort)}` : '';
-  return text.replace(marker, () => `command: ${args} --no-extensions -e ${templateArg(`${runtime(host)}/bridge.ts`)} --model ${templateArg(host.model)}${effort}`);
+  const mcp = host.mcp ? ' --octopus-mcp=all' : '';
+  return text.replace(marker, () => `command: ${args} --no-extensions -e ${templateArg(`${runtime(host)}/bridge.ts`)}${mcp} --model ${templateArg(host.model)}${effort}`);
 }
 
 function makePlan(host, data, appHome, options) {
@@ -424,6 +427,7 @@ function main(args) {
   const [local, ...remotes] = options.hosts;
   const info = localInfo(local);
   const hosts = [settings(local, info), ...remotes.map(opts => settings(opts, remoteInfo(info.hc, opts)))];
+  if (options.mcp) for (const host of hosts) host.mcp = true;
   if (options.mutagen) hosts[0].mutagen = executable('mutagen', options.mutagen, info.home);
   const projects = options.hosts.flatMap((opts, i) => projectEntries(opts, hosts[i], i));
   hosts.forEach((host, i) => selectModel(options.hosts[i], host, info.hc));

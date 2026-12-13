@@ -12,7 +12,9 @@ export function coordinator(teamId, members, hc) {
 
   return async ({action, role, assignments}) => {
     if (action === 'dispatch') {
-      if (role || !assignments?.length) throw new Error('Use assignments with one task per selected role.');
+      // Strict tool schemas can supply a top-level role even for a batch.
+      // Only the entries in assignments are recipients, never that extra field.
+      if (!assignments?.length) throw new Error('Use assignments with one task per selected role.');
       const seen = new Set();
       for (const task of assignments) {
         if (!members.has(task.role) || seen.has(task.role) || !task.message?.trim()) {

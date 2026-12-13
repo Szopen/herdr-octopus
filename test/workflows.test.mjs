@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { coordinator } from '../runtime/dispatch.mjs';
+import { bindRoleTools } from '../runtime/access.mjs';
 
 // Each install generates this module. Do not depend on a developer's Herdr home.
 const dir = await mkdtemp(join(tmpdir(), 'octopus tests '));
@@ -133,6 +134,35 @@ test('convert eight steps to a single-host team without broadcasting the goal or
   await assert.rejects(projectTeam('all',steps,types,read),/one machine/);
 });
 
+test('strict OMP inputs use only assignment roles, even with a top-level role',async()=>{
+  const sent=[];
+  const members=new Map([['developer','Developer'],['designer','Designer'],['reviewer','Reviewer']]);
+  const run=coordinator(id,members,async (command,...args)=>{
+    if (command==='get') {
+      const role=args[0].split('-')[0];
+      return JSON.stringify({name:args[0],address:`t${[...members.keys()].indexOf(role)}`,status:{state:'idle'},state:'live',
+        labels:{'octopus.team':id,'octopus.role':role}});
+    }
+    assert.equal(command,'send');
+    sent.push([args.at(-2),args.at(-1)]);
+    return '{"started":true}';
+  });
+  const role='developer';
+  assert.equal((await run({action:'status',role,assignments:[]})).status,'idle');
+  assert.deepEqual((await run({action:'status',role:null,assignments:null})).map(p=>p.role),[...members.keys()]);
+  const dev={role,message:'Build the menu.'}, design={role:'designer',message:'Sketch the layout.'};
+  const dispatch=assignments=>run({action:'dispatch',role,assignments});
+  await assert.rejects(dispatch([]),/assignments/);
+  await assert.rejects(dispatch([dev,dev]),/distinct/);
+  await assert.rejects(dispatch([dev,{...design,role:'outside'}]),/distinct/);
+  assert.deepEqual(sent,[]);
+  assert.equal((await dispatch([dev]))[0].delivery,'sent');
+  assert.deepEqual(sent,[['t0','Task from the team manager:\nBuild the menu.']]);
+  await dispatch([design,dev]);
+  await dispatch([design,{role:'reviewer',message:'Check the layout.'}]);
+  assert.deepEqual(sent.slice(1).map(([address])=>address),['t1','t0','t1','t2']);
+});
+
 test('dispatch starts every eligible role without waiting on a stage; busy and foreign terminals receive nothing', async () => {
   const roles=['designer','reviewer','developer',story.id,author.id,'test','plan'];
   const peers=new Map(roles.map(role=>[role,role]));
@@ -224,6 +254,54 @@ test('exact per-agent model and prompt reach only the selected target; no fallba
   assert.ok(args.includes('--no-skills'));
   assert.ok(!args[args.indexOf('--tools')+1].split(',').includes('write'));
   assert.throws(()=>launchArgs(job,{id,paths,task:'x'},'x'.repeat(22000),command));
+});
+
+test('MCP defaults reach every team member; per-profile opt-out and parallel read-only permissions win',async()=>{
+  const h={...hosts[2],mcp:true};
+  const members=roster([...defaultTeam,story.id],initialTypes);
+  for (const m of members) {
+    const profile=await baseProfile(h,m.role,true,read,m.type);
+    const command=await agentCommand(h,dir,m.role,profile,null,{teamId:id,members,type:m.type});
+    assert.ok(command.includes('--octopus-mcp=all'));
+    assert.equal(command[command.indexOf('--tools')+1],profile.tools.join(','));
+  }
+  const profile=customProfile(story);
+  const flags=async(host,p,parallel=false)=>(await agentCommand(host,dir,story.id,p,null,{type:story,parallel})).filter(s=>s.startsWith('--octopus-mcp'));
+  assert.deepEqual(await flags(hosts[0],profile),[]);
+  assert.deepEqual(await flags(h,{...profile,mcp:false}),[]);
+  assert.deepEqual(await flags(hosts[0],{...profile,mcp:true}),['--octopus-mcp=all']);
+  assert.deepEqual(await flags(h,profile,true),['--octopus-mcp=read']);
+  assert.throws(()=>validateProfile({...profile,mcp:'yes'},story.id,false),/MCP/);
+});
+
+test('MCP discovered after startup is callable only under the selected policy and cannot grant other tools',async()=>{
+  const search={name:'mcp__cortex_knowledge_search',mcpServerName:'cortex',mcpToolName:'knowledge_search',mcpReadOnlyHint:true};
+  const list={name:'mcp__cortex_domain_list',mcpServerName:'cortex',mcpToolName:'domain_list'};
+  const write={name:'mcp__studio_save',mcpServerName:'studio',mcpToolName:'save',mcpReadOnlyHint:false};
+  for (const access of ['off','read','all']) {
+    const events={},registry=[{name:'read'},{name:'team'},{name:'bash'},{name:'mcp__spoof'}];
+    let active=registry.map(t=>t.name);
+    bindRoleTools({getFlag:()=>access,getAllTools:()=>registry,getActiveTools:()=>active,
+      setActiveTools:names=>{active=names;},on:(event,handler)=>{events[event]=handler;}},new Set(['read','team']));
+    const allowed=toolName=>!events.tool_call({toolName})?.block;
+    await events.session_start();
+    assert.deepEqual(active,['read','team']);
+    registry.push(search,list,write);
+    active.push(write.name);
+    await events.before_agent_start();
+    assert.equal(allowed('team'),true);
+    assert.equal(allowed('bash'),false);
+    assert.equal(allowed('mcp__spoof'),false);
+    for (const tool of [search,list,write]) {
+      const expected=access==='all'||(access==='read'&&tool===search);
+      assert.equal(allowed(tool.name),expected);
+      assert.equal(active.includes(tool.name),expected);
+    }
+    registry.splice(registry.indexOf(search),1);
+    assert.equal(allowed(search.name),false);
+    await events.turn_start();
+    assert.ok(!active.includes(search.name));
+  }
 });
 
 test('a stale or empty report cannot be handed off to the next stage',async()=>{

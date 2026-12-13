@@ -22,11 +22,11 @@ export default function team(pi: ExtensionAPI) {
   const member = pi.zod.enum(roles as [string,...string[]]);
   pi.registerTool({
     name: 'team', label: 'Octopus · Team',
-    description: 'Coordinate your project team. status without role lists everyone. dispatch takes assignments [{role,message}] for one or several peers at once, in any order. wait and read each take one role. Never bypass approvals.',
+    description: 'Coordinate your project team. For dispatch only assignments [{role,message}] select recipients; the top-level role is ignored. For status use role=null to list everyone. For wait and read choose one role. Never bypass approvals.',
     parameters: pi.zod.object({
       action: pi.zod.enum(['status','dispatch','wait','read']),
-      role: member.optional(),
-      assignments: pi.zod.array(pi.zod.object({role:member,message:pi.zod.string()})).optional(),
+      role: member.nullable().optional(),
+      assignments: pi.zod.array(pi.zod.object({role:member,message:pi.zod.string()})).nullable().optional(),
     }),
     async execute(_id, args, signal) {
       const hc = async (...argv: string[]) => (await call(executable, argv, {signal, windowsHide:true, timeout:70000, maxBuffer:2097152})).stdout;

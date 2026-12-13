@@ -83,12 +83,16 @@ export class ProfileEditor {
     return v_flex().gap(10).size_full()
       .child(row().child(label('APPROVAL')).child(button('write-confirm','Writes and custom tools',()=>{p.approval='write';},p.approval==='write'))
         .child(button('every-confirm','Every tool',()=>{p.approval='always-ask';},p.approval==='always-ask')))
-      .child(text('Only checked tools are enabled. Shell commands can write files and access the network.',t.muted,11.5))
+      .child(row().child(label('MCP ACCESS'))
+        .child(button('mcp-default',this.h.mcp?'Default: on':'Default: off',()=>{delete p.mcp;},p.mcp===undefined))
+        .child(button('mcp-on','On',()=>{p.mcp=true;},p.mcp===true))
+        .child(button('mcp-off','Off',()=>{p.mcp=false;},p.mcp===false)))
+      .child(text((p.mcp ?? this.h.mcp)?'Configured MCP servers can read or change data. Parallel flow steps use only tools marked read-only.':'MCP tools are disabled. Shell commands can write files and access the network.',t.muted,11.5))
       .child(v_flex().id('tools').flex_1().min_h(0).overflow_y_scrollbar().gap(5)
         .children(options.map(k=>row().flex_shrink_0().px(6).rounded(6).bg(t.surface)
           .child(div().w(145).child(checkbox('tool-'+k,p.tools.includes(k),k,on=>{p.tools=toggle(p.tools,k,on);})))
           .child(slot(text(toolNames[k],risky(k)?t.blocked:t.muted)))))
-      ).child(text(p.tools.some(risky)?'Can modify files · This agent must run alone in a flow stage.':'Tools that can modify files are off.',p.tools.some(risky)?t.blocked:t.accent,11.5));
+      ).child(text(p.tools.some(risky)?'Can modify files · This agent must run alone in a flow stage.':'Built-in file editing and shell tools are off.',p.tools.some(risky)?t.blocked:t.accent,11.5));
   }
   render() {
     const t=theme(), p=this.p;

@@ -51,12 +51,13 @@ export function validateProfile(p, role, team) {
   if (!p.system.trim() || p.system.length > 6000 || p.first.length > 3000) throw new Error('Role instructions must be 1 to 6,000 characters. The initial message is limited to 3,000 characters.');
   if (p.model) modelArgs(p);
   if (!['write','always-ask'].includes(p.approval)) throw new Error('Invalid approval setting.');
+  if (p.mcp !== undefined && typeof p.mcp !== 'boolean') throw new Error('Invalid MCP access setting.');
   const allowed = availableTools(role,team);
   if (!p.tools.length || p.tools.some(k=>!allowed.includes(k))) throw new Error('Select at least one tool available to this role.');
   if (!['auto','none','pick'].includes(p.mode) || (role === 'opinion' && p.mode !== 'none')) throw new Error('Invalid skill setting for this role.');
   if (p.mode === 'pick' && (!p.skills.length || !p.tools.includes('read'))) throw new Error('Select at least one skill and allow the read tool.');
 }
-export async function agentCommand(h, cwd, role, profile, exec, {teamId,project,type,members} = {}) {
+export async function agentCommand(h, cwd, role, profile, exec, {teamId,project,type,members,parallel} = {}) {
   validateProfile(profile,role,Boolean(teamId));
   const dir = h.home + '/.herdr/octopus';
   const hasTeamTool = profile.tools.includes('team');
@@ -64,6 +65,7 @@ export async function agentCommand(h, cwd, role, profile, exec, {teamId,project,
   const tools = hasTeamTool && !manage ? profile.tools.filter(t=>t!=='team') : profile.tools;
   if (!tools.length) throw new Error('A manager without peers needs at least one tool other than team.');
   const args = ['--no-extensions','-e',dir + '/bridge.ts'];
+  if (profile.mcp ?? h.mcp) args.push(parallel ? '--octopus-mcp=read' : '--octopus-mcp=all');
   if (manage) args.push('-e',dir + '/team.ts');
   if (!tools.includes('lsp')) args.push('--no-lsp');
   if (role === 'opinion') args.push('--no-context-files','--no-rules');

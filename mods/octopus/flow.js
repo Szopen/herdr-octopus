@@ -2,6 +2,7 @@ import { hosts } from './hosts.js';
 import { canEdit, validateProfile } from './profiles.js';
 import { listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
+import { stages } from './stages.js';
 
 export { hosts };
 export function route(steps, host) {
@@ -49,14 +50,6 @@ export const recipes = [
     step(third, 'test', 'Prepare a playtest plan that fits the actual project.'),
   ] },
 ];
-export function stages(steps) {
-  const result = [];
-  for (const s of steps) {
-    if (!s.parallel || !result.length) result.push([]);
-    result[result.length - 1].push(s);
-  }
-  return result;
-}
 export function validate(steps, team = false) {
   if (!steps.length) throw new Error('Add at least one step.');
   for (const group of stages(steps)) {

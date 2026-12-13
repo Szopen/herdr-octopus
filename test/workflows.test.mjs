@@ -19,7 +19,10 @@ async function fixture(count) {
   return pathToFileURL(mod+'/');
 }
 const mod = await fixture(3);
-const { hosts, recipes, step, stages, route, validate, launchArgs, folder, collect } = await import(new URL('flow.js',mod));
+const { hosts, recipes, step, route, validate, launchArgs, folder, collect } = await import(new URL('flow.js',mod));
+const { stages } = await import(new URL('stages.js',mod));
+await cp(new URL('../mods/octopus-overview/graph.js',import.meta.url),new URL('graph.js',mod));
+const { snapshot } = await import(new URL('graph.js',mod));
 const { teamArgs, openTeam } = await import(new URL('team.js',mod));
 const { defaultTeam, initialTypes, asMember, roleDraft, roster, customProfile } = await import(new URL('roster.js',mod));
 const { agentCommand, baseProfile, validateProfile } = await import(new URL('profiles.js',mod));
@@ -38,7 +41,7 @@ test('one machine can run a four-step recipe without any remote config', async (
     local.validate(r.steps);
     assert.deepEqual([...new Set(r.steps.map(s=>s.host))],[0]);
   }
-  assert.deepEqual(local.stages(local.recipes[0].steps).map(g=>g.length),[3,1]);
+  assert.deepEqual(stages(local.recipes[0].steps).map(g=>g.length),[3,1]);
 });
 
 test('routing to either local or a single remote preserves the distributed recipe', () => {
@@ -141,6 +144,53 @@ test('a stale or empty report cannot be handed off to the next stage',async()=>{
   }
   await writeFile(file,JSON.stringify({job:id,text:'A new story.'}));
   assert.equal(await collect([job],read),'Local / Storyteller\nA new story.');
+});
+
+test('overview joins parallel branches and follows status changes without reusing a stale terminal address',()=>{
+  const steps=[step(0,'plan'),step(1,'designer','',true),step(1,'reviewer'),step(2,'test')];
+  const jobs=steps.slice(0,2).map((step,i)=>({id:'a1234567'+i,step,address:i?'studio/t2':'t1'}));
+  const run={id,name:'Review',steps,rounds:[jobs]};
+  const terminals=[
+    {state:'live',address:'t1',name:'oct-'+jobs[0].id,status:'working'},
+    {state:'live',address:'studio/t2',labels:{'octopus.job':jobs[1].id},status:'blocked'},
+    {state:'live',address:'build/t1',name:'oct-'+jobs[0].id,status:'idle'},
+  ];
+  const graph=()=>snapshot(hosts,[run],terminals,[],[]);
+  const live=graph();
+  assert.deepEqual(live.flows[0].columns.map(group=>group.map(n=>n.state)),[['working','blocked'],['queued'],['queued']]);
+  assert.equal(live.flows[0].columns[0][1].address,'studio/t2');
+  assert.deepEqual(live.independent.map(n=>n.address),['build/t1']);
+  terminals[0].status='done'; terminals[1].name='unrelated'; delete terminals[1].labels;
+  const updated=graph().flows[0].columns[0];
+  assert.equal(updated[0].state,'done');
+  assert.equal(updated[1].state,'closed');
+  assert.equal(updated[1].address,undefined);
+  run.rounds.push([{id:'failed123',step:steps[2],error:'Missing credentials'}]);
+  assert.equal(graph().flows[0].columns[0][1].state,'handedOff');
+  assert.equal(graph().flows[0].columns[1][0].state,'error');
+  const draft=snapshot(hosts,[],[],[],[],{steps,rounds:[]}).preview;
+  assert.deepEqual(draft.columns.map(group=>group.map(n=>n.state)),[['planned','planned'],['planned'],['planned']]);
+});
+
+test('overview isolates teams by host, keeps custom titles and excludes unrelated shells',()=>{
+  const terms=[
+    {state:'live',address:'t1',name:'manager-'+id,status:'working'},
+    {state:'live',address:'t2',name:story.id+'-'+id,status:'idle'},
+    {state:'live',address:'studio/t2',name:'reviewer-'+id,status:'idle'},
+    {state:'live',address:'t3',name:'designer-'+id,status:'idle'},
+    {state:'live',address:'t4',name:'shell'},
+    {state:'live',address:'other/t1',status:'working'},
+  ];
+  const agents=terms.slice(0,4).map(({address,status},index)=>({
+    address,status,space:index===3?'unrelated':(index===2?'studio/':'')+'sp'+id,tab_name:index===1?story.title:'1',tab_index:1,
+  }));
+  const g=snapshot(hosts,[],terms,agents,[]);
+  assert.equal(g.teams[0].manager.address,'t1');
+  assert.deepEqual(g.teams[0].members.map(n=>n.name),['Storyteller']);
+  assert.equal(g.teams[1].manager,undefined);
+  assert.equal(g.teams[1].members[0].address,'studio/t2');
+  assert.deepEqual(g.independent.map(n=>n.address),['t3']);
+  assert.equal(g.counts.working,1);
 });
 
 test('incomplete or conflicting sync groups cannot replace project paths',()=>{

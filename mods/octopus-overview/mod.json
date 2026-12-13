@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Octopus Overview",
+  "overlay": { "width": 1060, "height": 680 },
+  "palette": [
+    { "title": "Octopus: Overview", "command": "mod.open", "args": {"name": "octopus-overview"}, "group": "Octopus", "words": "agents flowchart graph monitor progress status teams" }
+  ]
+}

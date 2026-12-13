@@ -1,6 +1,6 @@
 import { View, div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
-import { agents, checking, closeOverlay, exec, knownAgents, machines, props, run, setShared, shared, spaces, theme } from 'herdr';
+import { agents, checking, closeOverlay, exec, knownAgents, machines, openOverlay, props, run, setShared, shared, spaces, theme } from 'herdr';
 import { hosts, projects } from './hosts.js';
 
 const inventory = `const f=require('node:fs'),p=require('node:path'),o=require('node:os');
@@ -112,6 +112,7 @@ export default class Fleet extends View {
         .child(div().flex_1().child(text(`${hosts.filter(h => this.online(h)).length} / ${hosts.length} online   ·   ${groups.reduce((n,g)=>n+g.length,0)} agents`, t.muted)))
         .when(this.page>0, el=>el.child(button('previous','Previous',(_,cx)=>{this.page-=3;cx.notify();})))
         .when(this.page+3<hosts.length, el=>el.child(button('next','Next',(_,cx)=>{this.page+=3;cx.notify();})))
+        .child(button('overview','Overview',()=>openOverlay({mod:'octopus-overview',width:1060,height:680,props:{origin:props().overlay}})))
         .child(button('reload', 'Refresh', (_e,cx) => this.refresh(cx))).child(button('close', 'Close', () => closeOverlay(props().overlay))))
       .child(h_flex().flex_1().min_h(0).gap(11).children(hosts.slice(this.page,this.page+3).map((h,i) => this.card(h, this.page+i, groups[this.page+i]))))
       .child(h_flex().items_center().gap(10).child(div().flex_1().child(text('Focus an agent or select a project. Checkouts are not synced automatically.', t.muted)))

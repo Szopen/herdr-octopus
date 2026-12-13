@@ -10,10 +10,12 @@ Open a project, select a team of coding agents and decide which work can run in 
 - On the right: flow name and save controls, machine choice when available, project path and model, team cards, the shared task, then a scrolling list of steps. Each step shows a stage number, target in distributed mode, agent type, model and instructions. Highlight write-capable roles with the theme’s warning color. Keep setup checks and launch actions at the bottom.
 - Replace the editor in place with the agent type library, profile editor, model picker, sync confirmation or run monitor. Keep the library visible. In the monitor, show the task, agent rows, an editable report and the next stage.
 - Fleet is a 950 × 620 overlay. Show up to three machine cards per page with online indicators, available memory, OMP version, live agents, project list, Git status and launch controls.
+- Overview is a 1,060 × 680 live diagram. Show status totals above tabs for live activity, flow runs, teams and an editor preview. Draw arrows between stages, joining parallel results before the next fork. Draw team membership separately from flow dependencies. Give each 196 × 82 card its role, machine, terminal address and state.
 
 ## How it behaves
 
-- Open from the command palette. Optional shortcuts are Ctrl+Shift+Y for Octopus and Ctrl+Shift+J for Fleet (Cmd on macOS). Buttons change opacity on hover; tooltips expose full model IDs, paths and instructions.
+- Open from the command palette. Optional shortcuts are Ctrl+Shift+Y for Octopus, Ctrl+Shift+J for Fleet and Ctrl+Shift+H for Overview (Cmd on macOS). Buttons change opacity on hover; tooltips expose full model IDs, paths and instructions.
+- Open Overview from Fleet or the workshop. Working agents show a spinning ring; blocked agents use the attention color. Select a live node to focus its terminal. Back returns to the previous panel; flow preview is read-only.
 - A single selected machine overrides all steps. Distributed mode uses each row’s machine. Clicking the stage number joins or leaves the previous stage. Move a row up or remove it. Save the flow independently of the task.
 - Edit team adds or removes members without changing open sessions. Agent types lets you define duties and initial permissions. The optional Storyteller owns narrative and in-game text. Clicking a team card edits that member’s project profile. Clicking a step’s type changes its role; clicking its model edits just that step.
 - Open the team in separate tabs, reusing matching sessions. Confirm any initial messages before sending them. In a flow, run one stage at a time. Collect reports, edit and approve the handoff. Archiving a run leaves its terminals open.
@@ -21,9 +23,9 @@ Open a project, select a team of coding agents and decide which work can run in 
 
 ## Built from
 
-Use two native GPUI overlay mods, `octopus` and `octopus-fleet`, each a `View` with horizontal and vertical flex containers, native inputs, text areas and checkboxes. Register both via `mod.json`; do not replace the user’s layout. Use `shared`/`setShared` under `octopus.*`, `spaces`, `machines`, `agents`, `terminals`, `panes`, `focused`, `pickFolder`, `knownAgents`, `exec`, `readTextFile` and Herdr commands for tab naming, focus, spaces, overlays and the shipped `ws-automations` panel. No web view or image assets are required at runtime.
+Use three native GPUI overlay mods, `octopus`, `octopus-fleet` and `octopus-overview`, each a `View` with horizontal and vertical flex containers. Register each via `mod.json`; do not replace the user’s layout. Use `shared`/`setShared` under `octopus.*`, `spaces`, `machines`, `agents`, `terminals`, `panes`, `focused`, `pickFolder`, `knownAgents`, `exec`, `readTextFile` and Herdr commands for tab naming, focus, spaces, overlays and the shipped `ws-automations` panel. Use `PathBuilder` to draw arrows and a native `svg(...).spin(850)` for working nodes. The overview receives `origin`, `flowId` or an unsaved `draft` via overlay props. It never reads terminal screen contents or polls for updates.
 
-Run the installer in the repository root, **not** a plain copy of the mod folders. It generates machine-specific imports for both mods and installs the OMP extensions and Herdr Core templates on the selected hosts. Discover projects and skills with Node, inspect Git using read-only commands and query exact OMP chat model selectors. Launch through `hc run` using native machine-local space and tab labels. The manager tool targets only teammates in the same team. Collect final answers using per-job JSON files. Optional Mutagen sessions use SSH independently of the flows.
+Run the installer in the repository root, **not** a plain copy of the mod folders. It generates machine-specific imports for all three mods and installs the OMP extensions and Herdr Core templates on the selected hosts. Discover projects and skills with Node, inspect Git using read-only commands and query exact OMP chat model selectors. Launch through `hc run` using native machine-local space and tab labels. The manager tool targets only teammates in the same team. Collect final answers using per-job JSON files. Optional Mutagen sessions use SSH independently of the flows.
 
 ## Watch out
 
@@ -35,4 +37,4 @@ Run the installer in the repository root, **not** a plain copy of the mod folder
 
 ## Done when
 
-Check both installed mod directories with `herdr-app check`. Open each from the palette in a running app. A four-step recipe works on one host even with no remotes. Changing a role in a saved flow does not change an open team. The manager can see a selected custom teammate but not unrelated agents. The monitor rejects an absent or mismatched report, and passes on only the reviewed handoff. A clean install starts no agents or sync sessions.
+Check all three installed mod directories with `herdr-app check`. Open each from the palette in a running app. A four-step recipe works on one host even with no remotes. Overview shows parallel branches, a working spinner and the correct target for each card. Changing a role in a saved flow does not change an open team. The manager can see a selected custom teammate but not unrelated agents. The monitor rejects an absent or mismatched report, and passes on only the reviewed handoff. A clean install starts no agents or sync sessions.

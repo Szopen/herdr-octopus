@@ -26,11 +26,12 @@ node install.mjs --root "~/Projects" --model "provider/model-id" --keys
 
 Replace `provider/model-id` with the actual selector. Run `node install.mjs --help` for options, including `--effort`, `--project`, and executable path overrides. No `npm install` is needed. **Run the installer rather than copying `mods/`**: it creates the host configuration, installs extensions and renders Herdr Core templates for your machine.
 
-Open the command palette and search for **Octopus: Teams and workflows** or **Octopus: Fleet**. With `--keys`, Octopus adds **Ctrl+Shift+Y** and Fleet adds **Ctrl+Shift+J** (Cmd instead of Ctrl on macOS) if the shortcuts are free. Existing bindings win. You can also open either panel from a terminal:
+Open the command palette and search for **Octopus: Teams and workflows**, **Octopus: Fleet** or **Octopus: Overview**. With `--keys`, Octopus adds **Ctrl+Shift+Y**, Fleet adds **Ctrl+Shift+J** and Overview adds **Ctrl+Shift+H** (Cmd instead of Ctrl on macOS) if the shortcuts are free. Existing bindings win. You can also open the panels from a terminal:
 
 ```sh
 herdr-app do mod.open --name octopus
 herdr-app do mod.open --name octopus-fleet
+herdr-app do mod.open --name octopus-overview
 ```
 
 ## Try it
@@ -38,6 +39,16 @@ herdr-app do mod.open --name octopus-fleet
 **Run a flow.** Choose **Brainstorm**, enter a task and click **Check setup**. This checks availability without sending a model prompt. **Start first stage** launches three independent Second Opinion agents. These agents use the supplied text, not your project files. When they finish, **Collect reports**, edit the handoff, then **Approve and continue**. The fourth agent receives the original task and the handoff you reviewed. Model calls use your own provider account and may incur charges.
 
 **Work in tabs instead.** Select one machine and an absolute project folder. Click **Open 4 agents** for Agent Manager, Designer, Developer and Reviewer. Assign a task in the manager tab, or talk directly to a teammate. The manager’s `team` tool can query, message, wait for and read only the selected peers in that team. Approve tool requests in the relevant terminal. Reopening a matching team reuses live members; **+ New team** opens a separate set without restarting them.
+
+### Watch agents in Overview
+
+![Flow preview with parallel Designer and Reviewer steps joining before Storyteller](overview.png)
+
+Click **Overview** in the editor, run monitor or Fleet, or press **Ctrl+Shift+H**. **Live overview** shows agents on configured machines, including independent sessions. A spinning ring means **Working**; **Needs input** means the agent is waiting for you. Select a live card to open its terminal. Hover for the step instructions, error or current terminal title.
+
+- **Flows** shows a run from left to right. Parallel branches meet before the next stage. Queued steps have dashed outlines. Opening Overview from a run selects that run; the editor also offers **Flow preview** without starting any agents.
+- **Teams** connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
+- **Back** returns to the underlying panel. Status comes from Herdr, not a timer or a model call. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
 
 ### Customize the team
 
@@ -82,7 +93,7 @@ Add `--automations` to install three **disabled** Herdr Workspaces examples: wee
 
 Octopus runs local programs and can run programs on selected remote hosts through `hc`. Tool restrictions are not an OS sandbox. Read the role instructions and enable only trusted skills and tools. Prompts, outputs and project data may reach your chosen provider. Never put secrets in saved instructions or handoffs.
 
-- Desktop mods: `~/.config/herdr-app/mods/octopus` and `octopus-fleet` (or under `HERDR_APP_HOME`). Herdr stores profiles, paths, recipes, tasks and recent runs in its shared state under `octopus.*`.
+- Desktop mods: `octopus`, `octopus-fleet` and `octopus-overview` under `~/.config/herdr-app/mods/` (or `HERDR_APP_HOME/mods/`). Herdr stores profiles, paths, recipes, tasks and recent runs in its shared state under `octopus.*`.
 - Per host: `~/.herdr/octopus/` contains the generated configuration, OMP extensions, reports and the install manifest. Each report keeps up to 5,000 characters of the final response; use the terminal for longer output. Herdr Core templates are `octopus-*.md` under its configured templates folder. The optional automation files go in `~/.herdr/automations/` on the controller.
 - **Update:** pull the repository and repeat your original install command with the same host order, project roots, favorites and options. Append new hosts at the end. Replaced managed files are backed up under `~/.herdr/octopus/backup-*`. The installer refuses to overwrite unrelated files.
 - **Remove:** stop sync, disable automations and close any Octopus agents you no longer need. Review `.install-manifest.json` under the runtime folder on each machine. Remove only the listed Octopus files and optional bindings you added. Preserve any reports or backups you want, then remove the runtime folder. Do not delete Herdr’s shared state or your projects.

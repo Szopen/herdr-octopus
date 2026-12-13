@@ -10,8 +10,9 @@ const roles = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', '
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {
   octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js',
-    'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'sync.js'],
+    'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'stages.js', 'sync.js'],
   'octopus-fleet': ['mod.json', 'main.js'],
+  'octopus-overview': ['mod.json', 'main.js', 'graph.js', 'spinner.svg'],
 };
 const subdirs = ['opinion', 'reports'];
 const usage = `Install Herdr Octopus (Node.js 22+).
@@ -20,8 +21,9 @@ const usage = `Install Herdr Octopus (Node.js 22+).
 
 Global options:
   --help         Show this help without discovering tools or writing files.
-  --keys         Add Ctrl+Shift+Y (Octopus) and Ctrl+Shift+J (Fleet) only
-                 where free in an existing Herdr keys.json (Cmd on macOS).
+  --keys         Add Ctrl+Shift+Y (Octopus), Ctrl+Shift+J (Fleet) and
+                 Ctrl+Shift+H (Overview) only where free in an existing
+                 Herdr keys.json (Cmd on macOS).
   --automations  Copy the three disabled starter automations on this computer.
   --mutagen PATH Use this local Mutagen executable for optional sync.
 
@@ -266,6 +268,10 @@ function makePlan(host, data, appHome, options) {
       const dir = `${appHome}/mods/${mod}`;
       directories.push(dir);
       for (const file of entries) add(`${dir}/${file}`, `mods/${mod}/${file}`);
+      // Herdr gives each mod its own import root.
+      if (mod === 'octopus-overview') for (const file of ['ui.js','roster.js','stages.js']) {
+        add(`${dir}/${file}`, `mods/${mod}/${file}`, repoFile(`mods/octopus/${file}`));
+      }
       add(`${dir}/hosts.js`, `mods/${mod}/hosts.js`, hostsJS);
     }
     if (options.automations) for (const file of automations) {
@@ -360,7 +366,7 @@ function applyPlan(plan, dry, fs, path) {
       const normalizeKey = key => key.toLowerCase().split('-').sort().join('-');
       const used = new Set(Object.values(bindings).flatMap(section => Object.keys(section).map(normalizeKey)));
       let changed = false;
-      for (const [letter, mod] of [['y', 'octopus'], ['j', 'octopus-fleet']]) {
+      for (const [letter, mod] of [['y', 'octopus'], ['j', 'octopus-fleet'], ['h', 'octopus-overview']]) {
         const key = `${modifier}-shift-${letter}`;
         const command = `mod.open:${mod}`;
         if (bindings.global?.[key] === command) continue;

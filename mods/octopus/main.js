@@ -1,7 +1,8 @@
 import { View, div } from 'gpui-kit';
 import { v_flex, Textarea, TextareaState } from 'gpui-base';
-import { checking, closeOverlay, exec, focused, machines, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
-import { hosts, recipes, step, stages, route, folder, validate, preflight, launchArgs, collect } from './flow.js';
+import { checking, closeOverlay, exec, focused, machines, openOverlay, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
+import { hosts, recipes, step, route, folder, validate, preflight, launchArgs, collect } from './flow.js';
+import { stages } from './stages.js';
 import { projects, teamSteps, openTeam, teamTerminals } from './team.js';
 import { roleName } from './roster.js';
 import { membersFor, RoleEditor } from './role-editor.js';
@@ -304,6 +305,15 @@ export default class Workshop extends View {
       .child(button('fleet', 'Fleet', () => this.switchTo('octopus-fleet')))
       .child(button('auto', 'Automations', () => this.switchTo('ws-automations')));
   }
+  overview() {
+    const options = { origin:props().overlay };
+    if (this.current) options.flowId = this.current;
+    else {
+      const steps = this.lines.map(s => ({role:s.role,type:s.type,host:s.host,parallel:s.parallel,note:s.note.value()}));
+      options.draft = {id:'draft', name:this.name.value().trim() || 'Untitled flow', steps:route(steps,this.host), rounds:[]};
+    }
+    openOverlay({mod:'octopus-overview',width:1060,height:680,props:options});
+  }
   switchTo(name) {
     if (this.busy) return;
     closeOverlay(props().overlay); run('mod.open', { name });
@@ -419,7 +429,8 @@ export default class Workshop extends View {
     return row().size_full().gap(0).bg(t.popover).text_color(t.foreground).text_size(12).child(this.sidebar())
       .child(v_flex().h_full().flex_1().min_w(0).p(18).gap(12)
         .child(row().child(slot(div().font_semibold().text_size(19).child('Octopus')))
-          .child(text('OMP    /    Herdr Core', t.dim, 11.5)).child(button('close','Close', () => closeOverlay(props().overlay))))
+          .child(button('overview','Overview',()=>this.overview(),false,'Watch agents, team structure and flow stages'))
+          .child(button('close','Close', () => closeOverlay(props().overlay))))
         .child(div().flex_1().min_h(0).child(this.roleEditor ? this.roleEditor.render() : this.picker ? this.modelPanel() : this.profile ? this.profile.render() : this.syncPage ? this.syncPanel() : current ? this.monitor(current) : this.editor()))
         .child(text(this.message || (this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? t.accent : t.muted, 11.5).tooltip(this.message || '')));
   }

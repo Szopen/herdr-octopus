@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Octopus Fleet",
+  "overlay": { "width": 950, "height": 620 },
+  "palette": [
+    { "title": "Octopus: Fleet", "command": "mod.open", "args": {"name": "octopus-fleet"}, "group": "Octopus", "words": "machines projects agents remote Git" }
+  ]
+}

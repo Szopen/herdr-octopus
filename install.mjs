@@ -1,0 +1,450 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const source = path.dirname(fileURLToPath(import.meta.url));
+const runtimeFiles = ['bridge.ts', 'team.ts', 'sync.mjs'];
+const roles = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', 'opinion', 'lead'];
+const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
+const mods = {
+  octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js',
+    'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'sync.js'],
+  'octopus-fleet': ['mod.json', 'main.js'],
+};
+const subdirs = ['opinion', 'reports'];
+const usage = `Install Herdr Octopus (Node.js 22+).
+
+  node install.mjs [local options] [--remote HC_NAME [remote options]] ...
+
+Global options:
+  --help         Show this help without discovering tools or writing files.
+  --keys         Add Ctrl+Shift+Y (Octopus) and Ctrl+Shift+J (Fleet) only
+                 where free in an existing Herdr keys.json (Cmd on macOS).
+  --automations  Copy the three disabled starter automations on this computer.
+  --mutagen PATH Use this local Mutagen executable for optional sync.
+
+Per-host options (before --remote: local; after: the last named remote):
+  --model PROVIDER/ID  Exact model from that host's OMP catalog. Without this,
+                       use its configured default or its only available model.
+  --effort LEVEL       Thinking level, e.g. high or auto; none omits the flag.
+  --root PATH          Project root (default: the host's home directory).
+  --project [NAME=]PATH  Add a favorite project; repeat for more favorites.
+  --omp PATH           Override the OMP executable.
+  --hc PATH            Override the Herdr Core executable.
+  --node PATH          Override the Node.js executable.
+  --templates PATH     Override the Herdr Core templates directory.
+
+Paths must be absolute or start with ~/ (resolved on the selected host).
+Local app home: HERDR_APP_HOME or ~/.config/herdr-app. Core templates:
+%APPDATA%/herdr-core/templates on Windows, otherwise
+$XDG_CONFIG_HOME/herdr-core/templates or ~/.config/herdr-core/templates.
+Remotes must already be registered in hc and run macOS or Linux with Node.js 18+.
+On reinstall, repeat the existing hosts in the same order; new hosts can be
+appended. The installer backs up replaced files it owns and refuses unrelated
+file collisions. It never launches agents or starts sync.
+`;
+
+function parseArgs(args) {
+  const local = { on: null, projects: [] };
+  const options = { hosts: [local], keys: false, automations: false };
+  let host = local;
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--keys' || flag === '--automations') {
+      options[flag.slice(2)] = true;
+      continue;
+    }
+    if (!['--remote', '--model', '--effort', '--root', '--project', '--omp', '--hc', '--node', '--templates', '--mutagen'].includes(flag)) {
+      throw new Error(`Unknown option ${flag}. See --help.`);
+    }
+    const value = args[++i];
+    if (!value?.trim() || value.startsWith('--')) throw new Error(`${flag} needs a value. See --help.`);
+    if (flag === '--mutagen') {
+      if (options.mutagen) throw new Error('--mutagen is set twice.');
+      options.mutagen = value;
+    } else if (flag === '--remote') {
+      if (options.hosts.some(h => h.on === value)) throw new Error(`Remote ${value} is listed twice.`);
+      host = { on: value, projects: [] };
+      options.hosts.push(host);
+    } else if (flag === '--project') {
+      host.projects.push(value);
+    } else {
+      const name = flag.slice(2);
+      if (host[name] !== undefined) throw new Error(`${flag} is set twice for ${host.on ?? 'this computer'}.`);
+      host[name] = value;
+    }
+  }
+  return options;
+}
+
+function absolute(value, home, platform, label) {
+  const flavor = platform === 'win32' ? path.win32 : path.posix;
+  if (value === '~') value = home;
+  else if (value.startsWith('~/')) value = `${home}/${value.slice(2)}`;
+  const valid = platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(value) : value.startsWith('/');
+  if (!valid || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(`${label} needs an absolute path: ${value}`);
+  const normalized = flavor.normalize(value);
+  const portable = platform === 'win32' ? normalized.replaceAll('\\', '/') : normalized;
+  return normalized === flavor.parse(normalized).root ? portable : portable.replace(/\/$/, '');
+}
+
+function executable(name, override, home) {
+  const candidates = override ? [absolute(override, home, process.platform, `--${name}`)] :
+    (process.env.PATH ?? '').split(path.delimiter).flatMap(dir => path.isAbsolute(dir) ?
+      (process.platform === 'win32' ? ['.exe', '.com'] : ['']).map(ext => path.join(dir, name + ext)) : []);
+  for (const candidate of candidates) {
+    if (process.platform === 'win32' && !/\.(?:exe|com)$/i.test(candidate)) continue;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return absolute(candidate, home, process.platform, name);
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+    }
+  }
+  throw new Error(`Can't find an executable ${name}. Put it on PATH or supply --${name} with its absolute path.`);
+}
+
+function invoke(bin, args, { label, cwd, input } = {}) {
+  const result = spawnSync(bin, args, { cwd, input, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
+  if (result.error || result.status !== 0) {
+    const detail = result.stderr?.trim() || result.error?.message || `exit ${result.status ?? result.signal}`;
+    throw new Error(`${label}: ${detail}`);
+  }
+  return result.stdout;
+}
+
+function remoteExec(hc, on, argv, label, input) {
+  return invoke(hc, ['exec', `--on=${on}`, '--timeout', '25', ...(input === undefined ? [] : ['-i']), '--', ...argv],
+    { label: `${on}: ${label}`, input });
+}
+
+// Use a clean /bin/sh only to find the tools, not to interpolate user arguments.
+const remoteProbe = `set -eu
+export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:\${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
+find_tool() {
+  case "$2" in
+    '') tool=$(command -v "$1") || { printf 'Tool not found: %s (set --%s)\\n' "$1" "$1" >&2; exit 1; } ;;
+    '~/'*) tool="$HOME/\${2#??}" ;;
+    /*) tool="$2" ;;
+    *) printf 'Use an absolute path for --%s\\n' "$1" >&2; exit 1 ;;
+  esac
+  [ -f "$tool" ] && [ -x "$tool" ] || { printf 'Not executable: %s\\n' "$tool" >&2; exit 1; }
+  printf '%s\\n' "$tool"
+}
+node=$(find_tool node "$1")
+export PATH="\${node%/*}:$PATH"
+omp=$(find_tool omp "$2")
+hc=$(find_tool hc "$3")
+exec "$node" -e 'console.log(JSON.stringify({ home: require("node:os").homedir(), platform: process.platform, version: process.versions.node, path: process.env.PATH, xdg: process.env.XDG_CONFIG_HOME, node: process.argv[1], omp: process.argv[2], hc: process.argv[3] }))' "$node" "$omp" "$hc"
+`;
+
+function localInfo(opts) {
+  const platform = process.platform;
+  const home = absolute(homedir(), '', platform, 'Home');
+  const node = executable('node', opts.node ?? process.execPath, home);
+  if (opts.node) {
+    const version = invoke(node, ['--version'], { label: 'Node.js version' }).trim();
+    if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 22)) throw new Error('Local Node.js 22 or newer is required.');
+  }
+  return { home, platform, node, omp: executable('omp', opts.omp, home), hc: executable('hc', opts.hc, home),
+    appdata: process.env.APPDATA, xdg: process.env.XDG_CONFIG_HOME };
+}
+
+function remoteInfo(localHC, opts) {
+  const info = JSON.parse(remoteExec(localHC, opts.on, ['/bin/sh', '-c', remoteProbe, 'octopus',
+    opts.node ?? '', opts.omp ?? '', opts.hc ?? ''], 'Discovering Node.js, OMP and Herdr Core'));
+  if (!['darwin', 'linux'].includes(info.platform)) throw new Error(`${opts.on}: only macOS and Linux remotes are supported.`);
+  if (Number(info.version.split('.')[0]) < 18) throw new Error(`${opts.on}: Node.js 18 or newer is required.`);
+  return info;
+}
+
+function settings(opts, info) {
+  const { platform } = info;
+  const home = absolute(info.home, '', platform, 'Home');
+  const file = (value, label) => absolute(value, home, platform, label);
+  const node = file(info.node, 'Node.js');
+  const omp = file(info.omp, 'OMP');
+  const hc = file(info.hc, 'Herdr Core');
+  const config = platform === 'win32' ? (info.appdata || `${home}/AppData/Roaming`) :
+    (path.posix.isAbsolute(info.xdg ?? '') ? info.xdg : `${home}/.config`);
+  const templates = file(opts.templates ?? `${config}/herdr-core/templates`, '--templates');
+  const root = file(opts.root ?? home, '--root');
+  const launchPath = opts.on ? [...new Set([node, omp, hc].map(p => path.posix.dirname(p))
+    .concat(info.path.split(':').filter(p => p.startsWith('/'))))].join(':') : '';
+  return { title: opts.on ?? 'Local', on: opts.on, home, omp, hc, node, templates, root, path: launchPath,
+    model: '', effort: '', platform };
+}
+
+function projectEntries(opts, host, index) {
+  const isPath = value => value.startsWith('/') || value.startsWith('~/') || value === '~' ||
+    (host.platform === 'win32' && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value));
+  return opts.projects.map(value => {
+    const split = isPath(value) ? -1 : value.indexOf('=');
+    const file = absolute(split < 0 ? value : value.slice(split + 1), host.home, host.platform, '--project');
+    const name = split < 0 ? path.posix.basename(file) : value.slice(0, split).trim();
+    if (!name || /[\u0000-\u001f\u007f]/.test(name)) throw new Error(`Invalid favorite name in --project ${value}.`);
+    return { name, host: index, path: file };
+  });
+}
+
+function selectModel(opts, host, localHC) {
+  const omp = (args, label) => JSON.parse(host.on ?
+    remoteExec(localHC, host.on, ['/usr/bin/env', `PATH=${host.path}`, host.omp, ...args], label) :
+    invoke(host.omp, args, { label, cwd: host.home }));
+  const config = key => omp(['config', 'get', key, '--json'], `Reading OMP ${key}`).value;
+  const catalog = omp(['models', '--json', '--no-extensions'], 'Listing OMP models');
+  const models = new Map(catalog.models.filter(m => m.kind === 'chat' && m.selector === `${m.provider}/${m.id}`)
+    .map(m => [m.selector, m]));
+  if (!models.size) throw new Error(`${host.title}: no OMP chat models available. Configure a provider in OMP first.`);
+  let model = opts.model;
+  let effort = opts.effort === 'none' ? '' : opts.effort;
+  if (!model) {
+    const configured = config('modelRoles')?.default;
+    if (typeof configured === 'string') {
+      const colon = configured.lastIndexOf(':');
+      if (models.has(configured)) model = configured;
+      else if (colon !== -1 && models.has(configured.slice(0, colon))) {
+        model = configured.slice(0, colon);
+        effort ??= configured.slice(colon + 1);
+      }
+    }
+    if (!model && models.size === 1) model = models.keys().next().value;
+    if (!model) {
+      const flag = host.on ? `--remote ${host.on} --model` : '--model';
+      throw new Error(`${host.title}: specify ${flag} PROVIDER/ID. Available models: ${[...models.keys()].join(', ')}`);
+    }
+  }
+  if (!models.has(model)) throw new Error(`${host.title}: --model ${model} is not an exact available OMP model. Run omp models to list models.`);
+  const levels = models.get(model).thinking ?? [];
+  if (effort === undefined && levels.length) {
+    const configured = config('defaultThinkingLevel');
+    if (configured === 'auto' || levels.includes(configured)) effort = configured;
+  }
+  if (effort && effort !== 'auto' && !levels.includes(effort)) {
+    throw new Error(`${host.title}: ${model} does not support --effort ${effort}. Available levels: ${['none', 'auto', ...levels].join(', ')}`);
+  }
+  host.model = model;
+  host.effort = effort ?? '';
+}
+
+const json = value => `${JSON.stringify(value, null, 2)}\n`;
+const assets = new Map();
+function repoFile(name) {
+  if (!assets.has(name)) assets.set(name, fs.readFileSync(path.join(source, name), 'utf8'));
+  return assets.get(name);
+}
+const runtime = host => `${host.home}/.herdr/octopus`;
+const templateArg = text => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
+
+function template(role, host) {
+  const text = repoFile(`templates/octopus-${role}.md`);
+  const marker = /^command: omp --no-extensions -e "\{\{BRIDGE\}\}"(?= )/m;
+  if (!marker.test(text)) throw new Error(`Invalid command in templates/octopus-${role}.md.`);
+  const args = [...(host.on ? ['/usr/bin/env', `PATH=${host.path}`] : []), host.omp].map(templateArg).join(' ');
+  const effort = host.effort ? ` --thinking ${templateArg(host.effort)}` : '';
+  return text.replace(marker, () => `command: ${args} --no-extensions -e ${templateArg(`${runtime(host)}/bridge.ts`)} --model ${templateArg(host.model)}${effort}`);
+}
+
+function makePlan(host, data, appHome, options) {
+  const dir = runtime(host);
+  const directories = [dir, ...subdirs.map(d => `${dir}/${d}`)];
+  const files = [];
+  const add = (dest, key, text = repoFile(key)) => files.push({ dest, key, text });
+  const hostConfig = `${dir}/hosts.json`;
+  for (const file of runtimeFiles) add(`${dir}/${file}`, `runtime/${file}`);
+  add(hostConfig, 'runtime/hosts.json', json(data));
+  for (const role of roles) {
+    const file = `octopus-${role}.md`;
+    add(`${host.templates}/${file}`, `templates/${file}`, template(role, host));
+  }
+  let shortcuts;
+  if (appHome) {
+    const hostsJS = `// Generated by install.mjs. Reinstall to update.\nexport const hosts = ${json(data.hosts).trimEnd()};\nexport const projects = ${json(data.projects).trimEnd()};\n`;
+    for (const [mod, entries] of Object.entries(mods)) {
+      const dir = `${appHome}/mods/${mod}`;
+      directories.push(dir);
+      for (const file of entries) add(`${dir}/${file}`, `mods/${mod}/${file}`);
+      add(`${dir}/hosts.js`, `mods/${mod}/hosts.js`, hostsJS);
+    }
+    if (options.automations) for (const file of automations) {
+      const key = `automations/${file}`;
+      const text = repoFile(key);
+      if (!/^enabled:\s*false[ \t]*\r?$/m.test(text.split(/^---\s*$/m)[1] ?? '')) {
+        throw new Error(`${key} must be disabled before installation.`);
+      }
+      add(`${host.home}/.herdr/${key}`, key, text);
+    }
+    if (options.keys) shortcuts = { dest: `${appHome}/keys.json`, modifier: host.platform === 'darwin' ? 'cmd' : 'ctrl' };
+  }
+  return { dir, directories, files, hostConfig, shortcuts, outside: appHome ? source : null };
+}
+
+// This function also runs under Node on registered remotes. Keep it self-contained.
+function applyPlan(plan, dry, fs, path) {
+  const manifest = path.join(plan.dir, '.install-manifest.json');
+  const warnings = [];
+  const changes = [];
+  const id = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+  function stat(file) {
+    try { return fs.lstatSync(file); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  function read(file) {
+    const entry = stat(file);
+    if (!entry) return null;
+    if (!entry.isFile()) throw new Error(`Not a regular file: ${file}`);
+    return fs.readFileSync(file);
+  }
+  function protectCheckout(file) {
+    if (!plan.outside) return;
+    const repo = id(fs.realpathSync(plan.outside));
+    let real;
+    let ancestor = file;
+    while (!real) {
+      if (stat(ancestor)) real = path.join(fs.realpathSync(ancestor), path.relative(ancestor, file));
+      else ancestor = path.dirname(ancestor);
+    }
+    const resolved = id(real);
+    if (resolved === repo || resolved.startsWith(repo + path.sep)) throw new Error(`Refusing to install inside the plugin checkout: ${file}`);
+  }
+  for (const dir of plan.directories) {
+    protectCheckout(dir);
+    const entry = stat(dir);
+    if (entry && !entry.isDirectory()) throw new Error(`Not a directory: ${dir}`);
+  }
+  protectCheckout(manifest);
+  const installed = read(manifest);
+  let prior = [];
+  if (installed) {
+    const value = JSON.parse(installed);
+    if (value.plugin !== 'herdr-octopus' || value.version !== 1 || !Array.isArray(value.files) ||
+        !value.files.every(file => typeof file === 'string' && path.isAbsolute(file))) {
+      throw new Error(`Unrecognized install manifest: ${manifest}`);
+    }
+    prior = value.files;
+  }
+  const owners = new Set(prior.map(id));
+  const planned = new Set();
+  for (const { dest, key, text } of plan.files) {
+    protectCheckout(dest);
+    const resolved = id(dest);
+    if (planned.has(resolved) || resolved === id(manifest)) throw new Error(`Multiple installer files target ${dest}.`);
+    planned.add(resolved);
+    const old = read(dest);
+    const next = Buffer.from(text);
+    if (old?.equals(next)) continue;
+    if (old && !owners.has(resolved)) throw new Error(`Refusing to overwrite an unrelated file: ${dest}`);
+    if (old && dest === plan.hostConfig) {
+      const previous = JSON.parse(old).hosts;
+      const incoming = JSON.parse(text).hosts;
+      if (!Array.isArray(previous) || previous.some((h, i) =>
+        !incoming[i] || ['on', 'home', 'root'].some(field => incoming[i][field] !== h[field]))) {
+        throw new Error(`Keep the installed hosts, order and project roots from ${dest}. New remotes may be appended.`);
+      }
+    }
+    changes.push({ dest, key, old, next });
+  }
+  if (plan.shortcuts) {
+    const { dest, modifier } = plan.shortcuts;
+    protectCheckout(dest);
+    if (planned.has(id(dest))) throw new Error(`An installer file conflicts with ${dest}.`);
+    const old = stat(dest)?.isFile() ? read(dest) : null;
+    let bindings;
+    try { bindings = old && JSON.parse(old); } catch { /* Leave unrecognized keys files alone. */ }
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    if (!record(bindings) || !Object.values(bindings).every(record)) {
+      warnings.push(`Skipping shortcuts: no supported keys.json at ${dest}. Use the Octopus palette entries.`);
+    } else {
+      const normalizeKey = key => key.toLowerCase().split('-').sort().join('-');
+      const used = new Set(Object.values(bindings).flatMap(section => Object.keys(section).map(normalizeKey)));
+      let changed = false;
+      for (const [letter, mod] of [['y', 'octopus'], ['j', 'octopus-fleet']]) {
+        const key = `${modifier}-shift-${letter}`;
+        const command = `mod.open:${mod}`;
+        if (bindings.global?.[key] === command) continue;
+        if (used.has(normalizeKey(key))) {
+          warnings.push(`Skipping ${key}: already bound. Use the ${mod} palette entry.`);
+          continue;
+        }
+        (bindings.global ??= {})[key] = command;
+        changed = true;
+      }
+      if (changed) changes.push({ dest, key: 'app/keys.json', old, next: Buffer.from(JSON.stringify(bindings, null, 2) + '\n') });
+    }
+  }
+  if (dry) return { warnings };
+
+  const files = [...new Set([...prior, ...plan.files.map(file => file.dest)])].sort();
+  const nextManifest = Buffer.from(JSON.stringify({ plugin: 'herdr-octopus', version: 1, files }, null, 2) + '\n');
+  if (!installed?.equals(nextManifest)) changes.push({ dest: manifest, old: installed, next: nextManifest });
+  for (const dir of plan.directories) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let backup;
+  for (const { key, old } of changes) {
+    if (!key || !old) continue;
+    backup ??= fs.mkdtempSync(path.join(plan.dir, 'backup-'));
+    const file = path.join(backup, key);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, old, { flag: 'wx', mode: 0o600 });
+  }
+  for (const { dest, old, next } of changes) {
+    const current = read(dest);
+    if (old ? !current?.equals(old) : current) throw new Error(`File changed during installation: ${dest}`);
+    fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+    if (old) {
+      const staging = fs.mkdtempSync(path.join(path.dirname(dest), '.octopus-install-'));
+      try {
+        const file = path.join(staging, 'file');
+        fs.writeFileSync(file, next, { mode: 0o600 });
+        fs.renameSync(file, dest);
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
+    } else {
+      fs.writeFileSync(dest, next, { flag: 'wx', mode: 0o600 });
+    }
+  }
+  return { warnings, backup };
+}
+
+function main(args) {
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(usage.trimEnd());
+    return;
+  }
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Run this installer with Node.js 22 or newer.');
+  const options = parseArgs(args);
+  const [local, ...remotes] = options.hosts;
+  const info = localInfo(local);
+  const hosts = [settings(local, info), ...remotes.map(opts => settings(opts, remoteInfo(info.hc, opts)))];
+  if (options.mutagen) hosts[0].mutagen = executable('mutagen', options.mutagen, info.home);
+  const projects = options.hosts.flatMap((opts, i) => projectEntries(opts, hosts[i], i));
+  hosts.forEach((host, i) => selectModel(options.hosts[i], host, info.hc));
+  const appHome = absolute(process.env.HERDR_APP_HOME || `${info.home}/.config/herdr-app`, info.home, info.platform, 'HERDR_APP_HOME');
+  const localPlan = makePlan(hosts[0], { hosts, projects }, appHome, options);
+  const remotePlans = hosts.slice(1).map((host, i) => makePlan(host, {
+    hosts: [{ ...host, on: null }],
+    projects: projects.filter(p => p.host === i + 1).map(p => ({ ...p, host: 0 })),
+  }));
+  const installOnRemote = (host, plan, dry) => JSON.parse(remoteExec(info.hc, host.on,
+    ['/usr/bin/env', `PATH=${host.path}`, host.node, '-e',
+      `const fs = require('node:fs'); try { console.log(JSON.stringify((${applyPlan.toString()})(JSON.parse(fs.readFileSync(0, 'utf8')), ${dry}, fs, require('node:path')))); } catch (e) { console.error(e.message); process.exitCode = 1; }`],
+    dry ? 'Checking installation destinations' : 'Installing Octopus', JSON.stringify(plan)));
+  // Preflight all destinations before modifying any host.
+  applyPlan(localPlan, true, fs, path);
+  remotePlans.forEach((plan, i) => installOnRemote(hosts[i + 1], plan, true));
+  const report = (host, { backup, warnings }) => {
+    if (backup) console.log(`${host.title}: replaced files backed up in ${backup}`);
+    for (const warning of warnings) console.warn(warning);
+  };
+  remotePlans.forEach((plan, i) => report(hosts[i + 1], installOnRemote(hosts[i + 1], plan, false)));
+  report(hosts[0], applyPlan(localPlan, false, fs, path));
+  console.log(`Installed Octopus on this computer${remotes.length ? ` and ${remotes.length} remote(s)` : ''}. Open Octopus from the Herdr command palette.`);
+}
+
+try { main(process.argv.slice(2)); }
+catch (error) {
+  console.error(`Octopus install: ${error.message}`);
+  process.exitCode = 1;
+}

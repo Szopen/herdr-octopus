@@ -1,0 +1,97 @@
+# Herdr Octopus
+
+Build a team of [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP) agents in [Herdr Desktop](https://herdr.dev/). Give each agent a role, model, tools, skills and starting instructions. Work with the team in tabs, or run a repeatable flow with a review between stages.
+
+**One computer is enough.** A four-step flow can run entirely on your laptop, entirely on one remote, or across machines you choose. Installing Octopus does not start agents, enable automations or sync files.
+
+![Octopus team editor with the optional Storyteller role](preview.png)
+
+## Install
+
+Use Herdr **Desktop**, not the standalone Herdr TUI. Launch Herdr once first. Install Git, [Node.js 22+](https://nodejs.org/), Herdr Core (`hc`) and OMP. Sign in to an OMP provider on each computer that will run agents. On Windows, use native executables, not `.cmd` wrappers.
+
+```sh
+git clone https://github.com/Szopen/herdr-octopus.git
+cd herdr-octopus
+hc --version
+omp models --json --no-extensions
+node install.mjs --root "~/Projects" --keys
+```
+
+Replace `~/Projects` with the parent directory of your checkouts. Without `--root`, Fleet scans the immediate children of your home folder. The installer uses the configured OMP default if it resolves to an exact chat model, or the only available model. If it cannot choose unambiguously, copy a `selector` from the model list and run:
+
+```sh
+node install.mjs --root "~/Projects" --model "provider/model-id" --keys
+```
+
+Replace `provider/model-id` with the actual selector. Run `node install.mjs --help` for options, including `--effort`, `--project`, and executable path overrides. No `npm install` is needed. **Run the installer rather than copying `mods/`**: it creates the host configuration, installs extensions and renders Herdr Core templates for your machine.
+
+Open the command palette and search for **Octopus: Teams and workflows** or **Octopus: Fleet**. With `--keys`, Octopus adds **Ctrl+Shift+Y** and Fleet adds **Ctrl+Shift+J** (Cmd instead of Ctrl on macOS) if the shortcuts are free. Existing bindings win. You can also open either panel from a terminal:
+
+```sh
+herdr-app do mod.open --name octopus
+herdr-app do mod.open --name octopus-fleet
+```
+
+## Try it
+
+**Run a flow.** Choose **Brainstorm**, enter a task and click **Check setup**. This checks availability without sending a model prompt. **Start first stage** launches three independent Second Opinion agents. These agents use the supplied text, not your project files. When they finish, **Collect reports**, edit the handoff, then **Approve and continue**. The fourth agent receives the original task and the handoff you reviewed. Model calls use your own provider account and may incur charges.
+
+**Work in tabs instead.** Select one machine and an absolute project folder. Click **Open 4 agents** for Agent Manager, Designer, Developer and Reviewer. Assign a task in the manager tab, or talk directly to a teammate. The manager’s `team` tool can query, message, wait for and read only the selected peers in that team. Approve tool requests in the relevant terminal. Reopening a matching team reuses live members; **+ New team** opens a separate set without restarting them.
+
+### Customize the team
+
+- **Edit team → Storyteller → + Add → Save roster** adds a fifth agent responsible for the story, character voices, dialogue, quest text and localization. Remove Designer first if you want four people instead. Storyteller is editable; it starts with edit and write tools subject to approval, without shell access.
+- **Agent types → + Create role** lets you name a role, define its responsibilities and choose read-only or approval-gated editing tools. Teams can contain 1–8 distinct roles. Custom roles are available across projects. Saved flows keep their own copy.
+- **Click a member card** to set its instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
+- **Click a step’s role** to replace it or create a type. Check the step instructions: changing roles preserves the instructions and resets its profile. Click the model beside the role to customize only that step. Team profiles do not leak into flows.
+- **Model priority:** agent override → project default → machine default. The picker queries the selected machine’s OMP catalog. Launches use `--model` and, when specified, `--thinking`. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
+
+### Build a reusable flow
+
+Choose **New flow** or edit a starter. Add a stage or parallel step, click its number to change grouping, and move or remove rows. Equal numbers run together. A stage permits up to four parallel readers. Agents with write, shell or language-server tools run in a stage of their own. Saving stores step settings and paths, not the shared task. Archiving a run does not close its terminals.
+
+## Optional: add machines
+
+Register trusted SSH machines in Herdr Core first. Each remote needs macOS or Linux, Node.js 18+, Git, `hc` and an authenticated OMP installation. Use the names shown by `hc machine ls`. Only machines passed with `--remote` are configured. Each host’s options follow its name; local options come first.
+
+```sh
+hc machine ls
+node install.mjs --root "~/Projects" --project "Game=~/Projects/game" --remote studio --root "~/Projects" --remote build --root "~/Work"
+```
+
+If the hosts use different providers, put `--model "provider/model-id"` in each host’s option group. Quoted `~/` paths are expanded on the target machine. `--project` adds a favorite; it neither clones nor copies a repository.
+
+**Fleet** shows connectivity, OMP versions, free RAM, running agents and the selected checkout’s Git status. Select a project to open a terminal, start OMP with a specific model, or build a team. Select a single machine in Octopus to route **every step** to it. In **Distributed** mode, click a machine on each row to change its target. Only assigned machines run agents. Review paths and revisions before handing work across hosts.
+
+### Optional file sync
+
+File sync and agent placement are independent. Prefer separate Git checkouts when you need separate histories or branches. For a live shared working tree, install [Mutagen](https://mutagen.io/) on the controller and make `mutagen` available to Herdr on `PATH`, set `MUTAGEN_PATH`, or pass `--mutagen` with the absolute executable path at install time. Use direct, noninteractive OpenSSH connections with verified host keys, `ssh` and `scp`; custom `hc --via` transports are not supported for sync.
+
+1. On one machine select a non-hidden Git working-tree root directly inside its configured `--root`. Do not use a symlink. Make sure all configured roots exist.
+2. Open **Project sync** and review the machines and files before confirming. This creates **new** folders under `Herdr-Sync` on the other configured machines. Existing clones are never reused. Each copy starts with an empty Git history.
+3. **Refresh** and choose **Use paths** once every link is ready. Changes **and deletions** propagate in both directions. Resolve conflicts manually. **Stop** ends the sync group but keeps the files. Stop groups before changing SSH registrations or uninstalling. A failed start can leave reserved folders behind.
+
+Sync excludes Git metadata, hidden files, symlinks, common build outputs and several credential patterns. See the [actual exclusions](runtime/sync.mjs). This is **not** a secret scanner or backup. Review untracked files and keep private material outside the project. Closing a flow or Herdr does not stop sync.
+
+### Optional automations
+
+Add `--automations` to install three **disabled** Herdr Workspaces examples: weekday planning when Git changes, a test plan after the daily plan, and review when a task enters review. Open **Automations**, inspect the trigger, project and permissions, then enable only those you want.
+
+## Data, updates and removal
+
+Octopus runs local programs and can run programs on selected remote hosts through `hc`. Tool restrictions are not an OS sandbox. Read the role instructions and enable only trusted skills and tools. Prompts, outputs and project data may reach your chosen provider. Never put secrets in saved instructions or handoffs.
+
+- Desktop mods: `~/.config/herdr-app/mods/octopus` and `octopus-fleet` (or under `HERDR_APP_HOME`). Herdr stores profiles, paths, recipes, tasks and recent runs in its shared state under `octopus.*`.
+- Per host: `~/.herdr/octopus/` contains the generated configuration, OMP extensions, reports and the install manifest. Each report keeps up to 5,000 characters of the final response; use the terminal for longer output. Herdr Core templates are `octopus-*.md` under its configured templates folder. The optional automation files go in `~/.herdr/automations/` on the controller.
+- **Update:** pull the repository and repeat your original install command with the same host order, project roots, favorites and options. Append new hosts at the end. Replaced managed files are backed up under `~/.herdr/octopus/backup-*`. The installer refuses to overwrite unrelated files.
+- **Remove:** stop sync, disable automations and close any Octopus agents you no longer need. Review `.install-manifest.json` under the runtime folder on each machine. Remove only the listed Octopus files and optional bindings you added. Preserve any reports or backups you want, then remove the runtime folder. Do not delete Herdr’s shared state or your projects.
+
+## Troubleshooting and verification
+
+- **No model or missing skill:** check OMP sign-in and `omp models --json --no-extensions` on the target. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
+- **Missing report:** open the step’s terminal and check for an approval, cancellation or error. Only a completed final response becomes a handoff.
+- **Missing panel or template:** run `hc templates --json` and `herdr-app check` on each installed mod folder. Check `herdr-app status` for loading errors. Verify that the installer and the running app use the same home directories.
+- **Development:** `node --test test/workflows.test.mjs` exercises routing, roster changes, launch permissions, exact model selection, handoffs and sync readiness using temporary host settings. It does not contact a model or a remote.
+
+See [RECIPE.md](RECIPE.md) for the native panel design and behavior.

@@ -1,0 +1,11 @@
+mods/*/hosts.js
+mods/*/gpui-kit.d.ts
+mods/*/jsconfig.json
+runtime/hosts.json
+runtime/reports/
+runtime/opinion/
+runtime/sync-state/
+node_modules/
+.DS_Store
+*.log
+.env*

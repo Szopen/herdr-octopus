@@ -1,0 +1,426 @@
+import { View, div } from 'gpui-kit';
+import { v_flex, Textarea, TextareaState } from 'gpui-base';
+import { checking, closeOverlay, exec, focused, machines, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
+import { hosts, recipes, step, stages, route, folder, validate, preflight, launchArgs, collect } from './flow.js';
+import { projects, teamSteps, openTeam, teamTerminals } from './team.js';
+import { roleName } from './roster.js';
+import { membersFor, RoleEditor } from './role-editor.js';
+import { agentCommand, baseProfile, canEdit, projectKey } from './profiles.js';
+import { ProfileEditor } from './profile-editor.js';
+import { ModelPicker } from './model-picker.js';
+import { defaultModel, modelArgs, modelTitle, ompCommand, selection } from './models.js';
+import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
+import { ready as syncReady, syncCommand, syncSummary } from './sync.js';
+
+const uid = () => Date.now().toString(16) + Math.floor(Math.random() * 0x10000000).toString(16).padStart(7, '0');
+const saved = () => shared('octopus.recipes') || [];
+const history = () => shared('octopus.history') || [];
+const teamProfiles = () => shared('octopus.profiles') || {};
+const projectModels = () => shared('octopus.models') || {};
+const projectModel = (host,path) => projectModels()[projectKey(host,path)] || defaultModel(hosts[host]);
+const flowDefaults = paths => paths.map((path,i)=>projectModel(i,path));
+const liveFor = job => terminals().find(t => t.state === 'live' && (t.labels?.['octopus.job'] === job.id || t.name === 'oct-' + job.id));
+const status = { working: 'Working', idle: 'Idle', blocked: 'Needs input', done: 'Done', error: 'Error' };
+
+export default class Workshop extends View {
+  init(_p, cx) {
+    const paths = shared('octopus.paths') || {}, pending = shared('octopus.fromFleet');
+    const here = focused(), active = spaces().find(s => s.active);
+    this.dirs = hosts.map((h, i) => {
+      const path = active?.machine === h.on && (here?.cwd || active.folder);
+      const project = path && ![h.home,h.root].includes(path.replaceAll('\\','/')) ? path : '';
+      const dir = input((pending && paths[i]) || project || paths[i] || projects.find(p => p.host === i)?.path || '', h.root + '/…');
+      dir.on('change',(_,context) => context.notify());
+      return dir;
+    });
+    this.task = TextareaState.new({ rows: 3, placeholder: 'Describe the goal, scope and acceptance criteria. All steps receive this task.' });
+    this.output = TextareaState.new({ rows: 8, placeholder: 'When this stage finishes, click Collect reports to retrieve the final responses.' });
+    this.host = Math.max(0, hosts.findIndex(h => h.on === active?.machine));
+    this.links = shared('octopus.syncLinks') || [];
+    if (pending) {
+      this.host = pending.host ?? 'all';
+      this.load(this.host === 'all' ? recipes[1] : {name:'Project team', steps:teamSteps()});
+      if (!checking()) {
+        setShared('octopus.fromFleet', false);
+        if (pending.omp) this.editModel(cx,this.host,true);
+      }
+    } else {
+      const dir = this.dirs[this.host].value().replaceAll('\\','/');
+      const project = projects.find(p => p.host === this.host && p.path === dir);
+      this.load(project || {name:'Project team', steps:teamSteps()});
+      const open = history().find(f => !f.closed);
+      if (open) this.showRun(open);
+    }
+    if (!checking() && this.links.length) this.syncAction(cx, 'list');
+  }
+  close() {
+    this.closeProfile();
+    for (const s of [...this.dirs, this.task, this.output, this.name, ...this.lines.map(l => l.note)]) s.release();
+  }
+  load(r) {
+    this.closeProfile();
+    this.name?.release();
+    for (const l of this.lines || []) l.note.release();
+    this.name = input(r.name, 'Flow name');
+    this.lines = r.steps.map(s => ({ ...s, note: input(s.note, 'Step instructions') }));
+    this.current = null; this.source = r.id; this.message = ''; this.remove = false; this.confirm = false;
+    this.syncPage = false;
+    this.host = r.host ?? (r.id ? (r.steps.every(s => s.host === r.steps[0].host) ? r.steps[0].host : 'all') : this.host);
+    this.task.set_value('');
+    if (r.paths) this.dirs.forEach((v,i) => { if (r.paths[i] != null) v.set_value(r.paths[i]); });
+  }
+  config() {
+    const steps = route(this.lines.map((s,i) => ({ ...s, parallel: Boolean(i && s.parallel), note: s.note.value().trim() })), this.host);
+    validate(steps);
+    const name = this.name.value().trim();
+    if (!name) throw new Error('Give this flow a name.');
+    return { name, host:this.host, steps, paths: this.dirs.map((s,i) => this.host === 'all' || i === this.host ? s.value().trim() : '') };
+  }
+  save(copy) {
+    try {
+      const r = this.config();
+      r.id = copy || !this.source ? uid() : this.source;
+      if (saved().some(x => x.name === r.name && x.id !== r.id)) throw new Error('This name is already in use. Choose another.');
+      setShared('octopus.recipes', [r, ...saved().filter(x => x.id !== r.id)]);
+      this.source = r.id; this.message = 'Flow and project paths saved. The task is not part of the template.';
+    } catch (e) { this.message = e.message; }
+  }
+  saveRun(flow) {
+    const others = history().filter(x => x.id !== flow.id);
+    const recent = others.filter(x => x.closed).slice(0, 11);
+    setShared('octopus.history', [flow, ...others.filter(x => !x.closed), ...recent]);
+  }
+  showRun(flow) {
+    this.closeProfile();
+    this.current = flow.id; this.message = ''; this.confirm = false; this.syncPage = false;
+    this.output.set_value(''); this.collected = false;
+  }
+  work(cx, fn) {
+    if (this.busy) return;
+    this.busy = true; this.message = 'Checking…';
+    cx.spawn(async cx => {
+      try { await fn(cx); } catch (e) { this.message = e.message || String(e); }
+      finally { this.busy = false; cx.notify(); }
+    });
+  }
+  closeProfile() {
+    this.profile?.close(); this.profile = null; this.confirmTeam = null; this.message = '';
+    this.picker?.close(); this.picker = null;
+    this.roleEditor?.close(); this.roleEditor=null;
+  }
+  editTypes(mode,line=null) {
+    if (this.busy) return;
+    const path=this.dirs[this.host]?.value().trim() || '';
+    if (mode==='team' && !path) { this.message='Choose a project folder first.';return; }
+    this.closeProfile();
+    this.syncPage=false;
+    this.roleEditor=new RoleEditor(mode==='team'?projectKey(this.host,path):null,path.split(/[\\/]/).pop(),line,message=>{
+      this.closeProfile();this.message=message;
+    });
+  }
+  editModel(cx,host,standalone=false) {
+    if (this.busy) return;
+    const h=hosts[host], path=this.dirs[host].value().trim();
+    if (!path) { this.message=`Choose a project folder on ${h.title}.`; return; }
+    const key=projectKey(host,path);
+    this.picker=new ModelPicker(h,path,projectModels()[key] || null,defaultModel(h),'Machine default');
+    this.modelHost=host; this.standalone=standalone; this.message='';
+    this.picker.load(cx);
+  }
+  saveModel() {
+    try {
+      const m=this.picker, choice=m.validate();
+      if (this.standalone) {
+        const argv=ompCommand(m.h,modelArgs(m.current()));
+        const folder=m.cwd, machine=m.h.on || '';
+        closeOverlay(props().overlay);
+        run('space.new',{name:folder.split(/[\\/]/).pop(),machine,folder,argv});
+        return;
+      }
+      const all=projectModels(), key=projectKey(this.modelHost,m.cwd);
+      if (choice) all[key]=choice; else delete all[key];
+      setShared('octopus.models',all);
+      this.closeProfile();
+      this.message='Project model saved for new teams and flows. Running agents are unchanged.';
+    } catch(err) { this.message=err.message; }
+  }
+  modelPanel() {
+    const t=theme(), m=this.picker;
+    return v_flex().size_full().gap(11)
+      .child(row().child(slot(text(this.standalone?'Launch OMP':'Project model',t.foreground,16).font_semibold()))
+        .child(text(m.cwd.split(/[\\/]/).pop(),t.muted).tooltip(m.cwd)))
+      .child(div().flex_1().min_h(0).child(m.render()))
+      .child(text(this.standalone?'Only applies to the new terminal.':'Applies to new teams and flows unless an agent has a model override.',t.muted,11.5))
+      .child(row().child(slot(div())).child(button('back-model','Cancel',()=>this.closeProfile()))
+        .child(button('apply-model',this.standalone?'Launch OMP':'Save project model',()=>this.saveModel(),true)));
+  }
+  editProfile(cx, entry, team) {
+    const {role,type}=entry, line=team?null:entry;
+    const host = this.host === 'all' ? line.host : this.host;
+    const h = hosts[host], paths = this.dirs.map(d => d.value().trim());
+    const key = projectKey(host,paths[host]);
+    this.work(cx,async context => {
+      const cwd = folder(step(host,role),paths);
+      const current = team ? teamProfiles()[key]?.[role] : line.profile;
+      const p = current || await baseProfile(h,role,team,readTextFile,type);
+      this.profile = new ProfileEditor(h,cwd,role,team,p,next => {
+        if (team) {
+          const all = teamProfiles(), profiles = {...all[key]};
+          if (next) profiles[role] = next; else delete profiles[role];
+          setShared('octopus.profiles',{...all,[key]:profiles});
+        } else if (next) line.profile = next; else delete line.profile;
+        this.closeProfile();
+        this.message = team ? 'Profile saved. Start a new team to apply it without interrupting open sessions.' : 'Applied to this step. Save the flow to keep it.';
+      },()=>this.closeProfile(),projectModel(host,paths[host]),type);
+      this.profile.openModel(context);
+      this.message = team ? 'Applies only to new team members.' : 'Only this step changes. Open teams are unaffected.';
+    });
+  }
+  team(cx, fresh = false) {
+    const host = this.host, paths = this.dirs.map(d => d.value().trim());
+    const key = projectKey(host,paths[host]), profiles = teamProfiles()[key] || {}, members=membersFor(key);
+    const live = fresh ? [] : terminals();
+    const approve = initial => {
+      const confirmation = JSON.stringify([key, fresh, initial.map(m => [m.role, profiles[m.role].first])]);
+      if (this.confirmTeam === confirmation) return true;
+      this.confirmTeam = confirmation;
+      this.message = `Send initial tasks to ${initial.map(m=>m.title).join(', ')}? Click the same button to confirm.`;
+      return false;
+    };
+    this.work(cx, async context => {
+      const team = await openTeam(host, paths, live, uid(), exec, readTextFile, profiles, projectModel(host,paths[host]), members, approve);
+      if (!team) return;
+      this.confirmTeam = null;
+      const first=members.findIndex(m=>m.role==='manager');
+      const focus=team.tabs[Math.max(0,first)];
+      this.message = `${team.name} · Enter your task in the ${focus.name} tab.`;
+      // The core publishes the layout just after creating the terminals.
+      context.timer.after(400, () => {
+        const space = spaces().find(s => s.id === team.space);
+        if (!space) return;
+        for (const tab of team.tabs) {
+          if (space.tabs.some(t => t.id === tab.id && !t.named)) run('tab.rename', tab);
+        }
+        closeOverlay(props().overlay);
+        run('space.select', {id:team.space});
+        if (space.tabs.some(t => t.id === focus.id)) run('tab.select',{id:focus.id});
+      });
+    });
+  }
+  syncAction(cx, action, ...args) {
+    this.work(cx, async () => {
+      this.links = await syncCommand(exec, action, ...args);
+      setShared('octopus.syncLinks', this.links);
+      this.message = action === 'start' ? 'Initial copy started. Refresh to check progress.' : action === 'stop' ? 'Sync stopped. Files were kept.' : '';
+    });
+  }
+  syncPanel() {
+    const t = theme(), host = this.host;
+    const path = host === 'all' ? '' : this.dirs[host].value().trim().replaceAll('\\','/').replace(/\/+$/, '');
+    const active = this.links.find(g => g.paths[host] === path);
+    return v_flex().size_full().gap(12)
+      .child(row().child(slot(text('Project sync',t.foreground,16).font_semibold()))
+        .child(button('back','Back to flow', () => { this.syncPage = false; this.message = ''; })))
+      .child(v_flex().rounded(10).bg(t.surface).p(14).gap(9)
+        .child(label('OPTIONAL · NOT REQUIRED FOR TEAMS OR FLOWS'))
+        .child(text(path ? `${hosts[host].title}  ·  ${path}` : 'Select one machine and a project root first.',t.foreground,13))
+        .child(div().text_color(t.muted).child('Creates new copies in Herdr-Sync on the other configured machines. Edits and deletions propagate between them. Existing clones are not reused.'))
+        .child(div().text_color(t.muted).child('Mutagen uses SSH. Git history is not copied. Check the ignore list and remove sensitive files before starting. Resolve conflicts manually.'))
+        .child(div().text_color(t.blocked).child('Sync continues independently of flows until you stop it here.'))
+        .when(Boolean(path && !active), el => el.child(button('apply-sync',`Confirm sync across ${hosts.length} machines`, cx => this.syncAction(cx,'start',String(host),path), true))))
+      .child(row().child(slot(label('ACTIVE PROJECTS'))).child(button('refresh','Refresh',cx => this.syncAction(cx,'list'))))
+      .child(v_flex().id('links').flex_1().min_h(0).overflow_y_scrollbar().gap(8)
+        .when(!this.links.length, el => el.child(text('No active sync sessions.',t.muted)))
+        .children(this.links.map(g => v_flex().flex_shrink_0().p(10).rounded(9).bg(t.surface).gap(6)
+          .child(row().child(slot(text(syncSummary(g),g.conflicts ? t.blocked : t.accent)))
+            .when(syncReady(g),el => el.child(button('use'+g.id,'Use paths',() => {
+              this.dirs.forEach((v,i) => v.set_value(g.paths[i])); this.syncPage = false;
+            }))).child(button('stop'+g.id,'Stop',cx => this.syncAction(cx,'stop',g.id))))
+          .children(hosts.map((h,i) => text(`${h.title}  ·  ${g.paths[i] || '—'}`,t.muted,11.5))))));
+  }
+  check(cx) {
+    this.work(cx, async () => {
+      const r = this.config();
+      this.message = 'Ready · ' + (await preflight(r.steps, r.paths, exec, flowDefaults(r.paths))).join('   /   ');
+    });
+  }
+  launch(cx, previous) {
+    this.work(cx, async () => {
+      const flow = previous || { ...this.config(), task: this.task.value().trim(), id: uid(), rounds: [] };
+      if (!flow.task || flow.task.length > 4000) throw new Error('Enter a task of 1–4,000 characters.');
+      const groups = stages(flow.steps), group = groups[flow.rounds.length];
+      const handoff = previous ? this.output.value().trim() : '';
+      if (previous && (!this.collected || !handoff)) throw new Error('Collect the reports and review the handoff first.');
+      const jobs = group.map(step => ({ step, id: uid() }));
+      // Freeze inherited choices for the run; still re-check availability before each stage.
+      const defaults = flow.defaults || flowDefaults(flow.paths);
+      await preflight(previous ? group : flow.steps, flow.paths, exec, defaults);
+      const args = await Promise.all(jobs.map(async job => {
+        const s = job.step, h = hosts[s.host];
+        const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
+        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,{project:defaults[s.host],type:s.type});
+        return launchArgs(job, flow, handoff, command);
+      }));
+      const next = { ...flow, defaults, rounds: [...flow.rounds, jobs] };
+      this.saveRun(next); this.showRun(next);
+      this.message = 'Opening terminals. You can also track them in Fleet.';
+      await Promise.all(jobs.map(async (job, i) => {
+        try {
+          const result = await exec(hosts[0].hc, args[i], { timeout: 95000 });
+          if (result.code) throw new Error(result.stderr || 'Launch failed');
+          const t = JSON.parse(result.stdout);
+          job.address = t.address;
+          if (t.state !== 'live') job.error = 'OMP failed to start. Check the terminal.';
+        } catch (e) { job.error = String(e).slice(0, 250); }
+        this.saveRun(next);
+      }));
+      this.message = jobs.some(j => j.error) ? 'A step failed to start. Check the terminal before retrying.' : 'Agents started. Wait for them to finish before collecting reports.';
+    });
+  }
+  collect(cx, jobs) {
+    this.work(cx, async () => {
+      const report = await collect(jobs, readTextFile);
+      this.output.set_value(report); this.collected = true;
+      this.message = 'Reports collected. Review the text before sending it to the next stage.';
+    });
+  }
+  sidebar() {
+    const t = theme();
+    const nav = (id, title, subtitle, active, onClick) => v_flex().id(id).flex_shrink_0().px(10).py(8).gap(4).rounded(8).cursor_pointer()
+      .bg(active ? t.selected : t.surface).hover(s => s.bg(t.hover)).on_click((_e,cx) => { if (!this.busy) onClick(); cx.notify(); })
+      .child(text(title, active ? t.accent : t.foreground, 12.5).font_medium()).child(text(subtitle, t.muted, 11));
+    const template = (r, i) => nav('r' + (r.id || i), r.name, `${stages(r.steps).length} stages · ${r.steps.length} agents`,
+      !this.current && (r.id ? r.id === this.source : !this.source && this.name.value() === r.name), () => this.load(r));
+    return v_flex().w(222).h_full().flex_shrink_0().p(13).gap(8).bg(t.surface)
+      .child(button('new', '+  New flow', () => { if (!this.busy) this.load({name:'',steps:[step(0,'plan')],host:this.host === 'all' ? 0 : this.host}); }, true))
+      .child(v_flex().id('library').flex_1().min_h(0).overflow_y_scrollbar().gap(3)
+        .when(projects.length > 0, el => el.child(label('FAVORITE PROJECTS').mt(8).mb(3)))
+        .children(projects.map((p,i) => nav('project'+i,p.name,hosts[p.host].title+'  ·  '+membersFor(projectKey(p.host,p.paths[p.host])).length+' agents',!this.current && this.name.value() === p.name && this.host === p.host,() => this.load(p))))
+        .child(button('role-library','Agent types   /   + Create',()=>this.editTypes('library')))
+        .when(history().length > 0, e => e.child(label('RUNS').mt(9).mb(3)).children(history().map(f => nav('run' + f.id, f.name,
+          `${f.closed ? 'Archived' : 'Stage ' + f.rounds.length} · ${f.task.slice(0, 24)}`, this.current === f.id, () => this.showRun(f)))))
+        .when(saved().length > 0, e => e.child(label('SAVED FLOWS').mt(8).mb(3)).children(saved().map(template)))
+        .child(label('STARTER FLOWS').mt(8).mb(3)).children(recipes.map(template)))
+      .child(button('fleet', 'Fleet', () => this.switchTo('octopus-fleet')))
+      .child(button('auto', 'Automations', () => this.switchTo('ws-automations')));
+  }
+  switchTo(name) {
+    if (this.busy) return;
+    closeOverlay(props().overlay); run('mod.open', { name });
+  }
+  syncBox() {
+    const path = this.dirs[this.host]?.value().trim().replaceAll('\\','/').replace(/\/+$/, '');
+    const active = Boolean(path && this.links.some(g => g.paths[this.host] === path));
+    return checkbox('sync-box',active,'Project sync' + (this.links.length ? ` · ${this.links.length}` : ''),(_value,cx)=>{
+      this.syncPage = true; this.syncAction(cx,'list');
+    },'Optional. Starting sync requires a separate confirmation.',Boolean(this.busy));
+  }
+  teamBar() {
+    const t=theme(), path=this.dirs[this.host].value();
+    const running = teamTerminals(this.host,path,terminals()).length;
+    const key=projectKey(this.host,path), members=membersFor(key);
+    const profiles = teamProfiles()[key] || {}, project=projectModel(this.host,path);
+    const cards=members.map(m=>{
+        const p=profiles[m.role], choice=selection(hosts[this.host],p,project);
+        return v_flex().id('member-'+m.key).flex_1().min_w(0).gap(2).rounded(7).px(7).py(5).cursor_pointer()
+          .bg(t.raised).hover(s=>s.bg(t.hover)).tooltip(`${m.title} · ${choice.model} · ${p?.model?'Model override':'Project model'}`)
+          .on_click((_,cx)=>{this.editProfile(cx,m,true);cx.notify();})
+          .child(text(m.title,t.foreground,12).font_medium()).child(text(modelTitle(choice,true),p?.model?t.accent:t.muted,11));
+    });
+    const columns=cards.length>4?Math.ceil(cards.length/2):cards.length;
+    return row().rounded(8).bg(t.surface).px(8).py(6)
+      .child(v_flex().flex_1().min_w(0).gap(5).child(row().children(cards.slice(0,columns)))
+        .when(cards.length>columns,el=>el.child(row().children(cards.slice(columns)))))
+      .when(Boolean(running),e=>e.child(button('new-team','+ New team',cx=>this.team(cx,true),false,'Start a new team in separate tabs. Keep existing agents running.')))
+      .child(button('open-team',running?'Open team':'Open '+members.length+(members.length===1?' agent':' agents'),cx=>this.team(cx),true,'Reuse running agents and start only missing members.'));
+  }
+  editor() {
+    const t = theme(); let level = 0;
+    const add = parallel => this.lines.push({ ...step(this.host === 'all' ? 0 : this.host, 'plan', '', parallel), note: input('', 'Step instructions') });
+    return v_flex().size_full().gap(11)
+      .child(row().child(slot(field(this.name, 33))).child(button('save', this.source ? 'Update' : 'Save', () => this.save(false)))
+        .when(Boolean(this.source), e => e.child(button('copy','Duplicate', () => this.save(true), false, 'Enter a new name first'))
+          .child(button('del',this.remove ? 'Confirm deletion' : 'Delete', () => {
+            if (!this.remove) { this.remove = true; return; }
+            setShared('octopus.recipes', saved().filter(x => x.id !== this.source)); this.load(recipes[0]);
+          }))))
+      .when(hosts.length>1, el => el.child(row()
+        .child(slot(row().id('target-machines').h(34).overflow_x_scrollbar().children([...hosts.map(h=>h.title),'Distributed'].map((name,i) => {
+          const host = i === hosts.length ? 'all' : i;
+          return button('host-pick'+i,name,() => { this.host = host; this.message = ''; this.confirmTeam=null; },this.host === host);
+        }))))
+        .child(this.syncBox())))
+      .child(v_flex().gap(5).id('paths').h(this.host==='all' ? Math.min(3,hosts.length)*34 : 30).flex_shrink_0().overflow_y_scrollbar().children(hosts.map((h,i) => {
+        if (this.host !== 'all' && this.host !== i) return null;
+        const ready = machines().some(m => m.name === h.on && m.layout === 'ready');
+        return row().flex_shrink_0().child(div().size(7).rounded(4).bg(ready ? t.done : t.blocked)).child(div().w(82).child(text(h.title,t.foreground).tooltip(h.title)))
+          .child(slot(field(this.dirs[i],28))).child(button('model'+i,'Model · '+modelTitle(projectModel(i,this.dirs[i].value()),true)+'  ›',cx=>this.editModel(cx,i),false,'Choose the default model for new agents on this project'))
+          .when(!h.on,el=>el.child(button('browse','Browse',cx=>this.work(cx,async()=>{
+            const selected=await pickFolder({prompt:'Select project folder'});
+            if (selected) this.dirs[i].set_value(selected);
+            this.message='';
+          }))))
+          .child(button('space'+i,'Workspace', () => {
+            const dirs = [...new Set(spaces().filter(s => s.machine === h.on && s.folder).map(s => s.folder))];
+            if (dirs.length) this.dirs[i].set_value(dirs[(dirs.indexOf(this.dirs[i].value()) + 1) % dirs.length]);
+            else this.message = 'No open workspaces on this machine.';
+          },false,'Cycle through open workspaces'));
+      }).filter(Boolean)))
+      .when(this.host !== 'all', e => e.child(row().child(slot(label('TEAM PROFILES  /  CLICK A CARD TO EDIT')))
+        .child(button('edit-team','Edit team',()=>this.editTypes('team'),false,'Add, remove or replace an agent type').h(23))).child(this.teamBar()))
+      .child(field(this.task, this.host === 'all' ? 48 : 56, true))
+      .child(row().child(slot(label('FLOW  /  SAME NUMBER RUNS IN PARALLEL'))).child(button('serial','+ Stage', () => add(false)))
+        .child(button('parallel','+ Parallel', () => add(true))))
+      .child(v_flex().id('steps').flex_1().min_h(0).overflow_y_scrollbar().gap(6).children(this.lines.map((s,i) => {
+        if (i === 0 || !s.parallel) level++;
+        const isWrite = canEdit(s), host=this.host==='all'?s.host:this.host;
+        const choice=selection(hosts[host],s.profile,projectModel(host,this.dirs[host].value()));
+        return row().flex_shrink_0().rounded(8).bg(t.surface).p(6)
+          .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
+          .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
+          .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
+          .child(button('agent'+i,modelTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${choice.model} · Edit this step’s model, instructions, skills and tools`).w(116).text_color(s.profile?.model?t.accent:t.foreground))
+          .child(slot(field(s.note))).child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
+          .child(button('rm'+i,'×', () => { if (this.lines.length > 1) this.lines.splice(i,1)[0].note.release(); },false,'Remove step'));
+      })))
+      .child(row().child(slot(text(this.host === 'all' ? 'Only machines assigned to steps will run.' : `${hosts[this.host].title} only · ${this.lines.length} steps · Review each handoff`, t.muted, 11.5)))
+        .child(button('probe','Check setup', cx => this.check(cx), false, 'Checks availability without starting agents or sending prompts'))
+        .child(button('run','Start first stage', cx => this.launch(cx), true)));
+  }
+  monitor(flow) {
+    const t = theme(), groups = stages(flow.steps), idx = flow.rounds.length, jobs = flow.rounds[idx-1], next = groups[idx];
+    return v_flex().size_full().gap(10)
+      .child(row().child(slot(text(flow.name, t.foreground, 16).font_semibold())).child(text(`Stage ${idx} / ${groups.length}`, t.accent))
+        .child(button('clone','Open in editor', () => { if (!this.busy) { this.load(flow); this.source = null; this.task.set_value(flow.task); } })))
+      .child(div().max_h(65).id('task').overflow_y_scrollbar().p(10).rounded(8).bg(t.surface).child(flow.task))
+      .child(v_flex().id('jobs').max_h(176).min_h(40).overflow_y_scrollbar().gap(4).children(flow.rounds.flatMap((round, k) => round.map(j => {
+        const term = liveFor(j), h = hosts[j.step.host], state = term?.status;
+        return row().flex_shrink_0().p(6).rounded(6).bg(t.surface).child(text(`${k+1}  /  ${h.title}  ·  ${roleName(j.step)}`, t.foreground))
+          .when(Boolean(flow.defaults),el=>el.child(text(modelTitle(selection(h,j.step.profile,flow.defaults[j.step.host]),true),t.accent,11)))
+          .child(slot(text(j.error || j.step.note, j.error ? t.blocked : t.muted, 11.5).tooltip(j.error || j.step.note)))
+          .child(text(status[state] || (term ? 'Starting' : j.address || 'Waiting'), t[state] || t.muted))
+          .when(Boolean(term), e => e.child(button('view'+j.id,'Open', () => {
+            closeOverlay(props().overlay);
+            run(panes().some(p => p.terminal === term.address) ? 'pane.focus' : 'terminal.peek', { terminal: term.address });
+          })));
+      }))))
+      .child(row().child(slot(label('STAGE REPORT  /  FINAL RESPONSES ONLY'))).child(button('read','Collect reports', cx => this.collect(cx, jobs))))
+      .child(div().min_h(0).flex_1().child(Textarea.new(this.output).size_full().p(11).rounded(8).bg(t.background).border_1().border_color(t.input).text_color(t.foreground)))
+      .child(text(next ? 'Up next: ' + next.map(s => hosts[s.host].title + ' · ' + roleName(s)).join('  /  ') : 'Final stage · Review the results above.', t.accent))
+      .child(row().child(slot(text('Archiving does not close running terminals.', t.muted, 11.5)))
+        .when(!flow.closed, e => e.child(button('archive', this.confirm ? 'Confirm archive' : 'Archive', () => {
+          if (this.busy) return;
+          if (!this.confirm) { this.confirm = true; return; }
+          this.saveRun({ ...flow, closed:true }); this.load(recipes[0]);
+        })).when(Boolean(next), el => el.child(button('advance','Approve and continue', cx => this.launch(cx, flow), true, 'Send the original task and edited report to the next stage')))));
+  }
+  render() {
+    const t = theme(), current = history().find(x => x.id === this.current);
+    return row().size_full().gap(0).bg(t.popover).text_color(t.foreground).text_size(12).child(this.sidebar())
+      .child(v_flex().h_full().flex_1().min_w(0).p(18).gap(12)
+        .child(row().child(slot(div().font_semibold().text_size(19).child('Octopus')))
+          .child(text('OMP    /    Herdr Core', t.dim, 11.5)).child(button('close','Close', () => closeOverlay(props().overlay))))
+        .child(div().flex_1().min_h(0).child(this.roleEditor ? this.roleEditor.render() : this.picker ? this.modelPanel() : this.profile ? this.profile.render() : this.syncPage ? this.syncPanel() : current ? this.monitor(current) : this.editor()))
+        .child(text(this.message || (this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? t.accent : t.muted, 11.5).tooltip(this.message || '')));
+  }
+}

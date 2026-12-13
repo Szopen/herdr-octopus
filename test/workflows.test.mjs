@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { coordinator } from '../runtime/dispatch.mjs';
 
 // Each install generates this module. Do not depend on a developer's Herdr home.
 const dir = await mkdtemp(join(tmpdir(), 'octopus tests '));
@@ -23,7 +24,7 @@ const { hosts, recipes, step, route, validate, launchArgs, folder, collect } = a
 const { stages } = await import(new URL('stages.js',mod));
 await cp(new URL('../mods/octopus-overview/graph.js',import.meta.url),new URL('graph.js',mod));
 const { snapshot } = await import(new URL('graph.js',mod));
-const { teamArgs, openTeam } = await import(new URL('team.js',mod));
+const { teamArgs, openTeam, projectTeam } = await import(new URL('team.js',mod));
 const { defaultTeam, initialTypes, asMember, roleDraft, roster, customProfile } = await import(new URL('roster.js',mod));
 const { agentCommand, baseProfile, validateProfile } = await import(new URL('profiles.js',mod));
 const { selection, requireModel } = await import(new URL('models.js',mod));
@@ -104,6 +105,98 @@ test('manager sees only active peers and initial tasks require approval before s
     assert.deepEqual(initial.map(m=>m.role),['manager']); return false;
   });
   assert.equal(result,null);
+});
+
+test('convert eight steps to a single-host team without broadcasting the goal or changing the flow', async () => {
+  const types = [story,author];
+  const roles = ['manager','reviewer',story.id,'test','designer',author.id,'plan','developer'];
+  const steps = roles.map(role=>({...step(2,role,`Own ${role}`),type:types.find(t=>t.id===role)}));
+  steps[0].profile = await baseProfile(hosts[2],'manager',false,read);
+  steps[2].profile = {...customProfile(story),model:'lab/deep',effort:'high',mode:'none'};
+  const original = structuredClone(steps);
+  const {ids,profiles} = await projectTeam(2,steps,types,read);
+  assert.deepEqual(steps,original);
+  assert.deepEqual(ids,roles);
+  assert.deepEqual(profiles[story.id],{...steps[2].profile,system:steps[2].profile.system+'\nProject responsibility: Own storyteller'});
+  const members=roster(ids,types);
+  const goal='Give the parallel work to the appropriate people.';
+  const commands=await Promise.all(members.map(m=>teamArgs(2,dir,id,m,profiles[m.role],null,null,members,goal)));
+  for (const [i,cmd] of commands.entries()) {
+    assert.equal(cmd[cmd.indexOf('--on')+1],'build');
+    assert.equal(cmd.at(-1).includes(goal),i===0);
+    assert.equal(cmd[cmd.indexOf('--tools')+1].split(',').includes('team'),i===0);
+  }
+  const prompt=commands[0][commands[0].indexOf('--append-system-prompt')+1];
+  assert.deepEqual(Object.keys(JSON.parse(prompt.match(/^OCTOPUS_MEMBERS=(.*)$/m)[1])),roles.slice(1));
+  await assert.rejects(projectTeam(2,[steps[0],steps[1],steps[1]],types,read),/distinct/);
+  await assert.rejects(projectTeam(2,steps.slice(1),types,read),/Manager/);
+  await assert.rejects(projectTeam('all',steps,types,read),/one machine/);
+});
+
+test('dispatch starts every eligible role without waiting on a stage; busy and foreign terminals receive nothing', async () => {
+  const roles=['designer','reviewer','developer',story.id,author.id,'test','plan'];
+  const peers=new Map(roles.map(role=>[role,role]));
+  const sent=[];
+  const unavailable=new Map();
+  let hold;
+  const first=new Promise(resolve=>{hold=resolve;});
+  const run=coordinator(id,peers,async (cmd,...args)=>{
+    if (cmd==='get') {
+      const name=args[0],role=name.split('-')[0];
+      const t={name,address:`t${roles.indexOf(role)}`,state:'live',labels:{'octopus.team':id,'octopus.role':role},status:{state:'idle'}};
+      return JSON.stringify({...t,...unavailable.get(role)});
+    }
+    assert.equal(cmd,'send');
+    assert.ok(!args.includes('--force'));
+    sent.push([args.at(-2),args.at(-1)]);
+    if (sent.length===1) await first;
+    return JSON.stringify({ok:true});
+  });
+  const work=roles.toReversed().map(role=>({role,message:`Deliver ${role}`}));
+  const dispatch=assignments=>run({action:'dispatch',assignments});
+  await assert.rejects(dispatch([work[0],work[0]]));
+  await assert.rejects(dispatch([work[0],{role:'stranger',message:'No'}]));
+  await assert.rejects(dispatch([work[0],{role:'designer',message:' '}]));
+  assert.equal(sent.length,0);
+  const batch=dispatch(work);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(sent,work.map(({role,message})=>[`t${roles.indexOf(role)}`,'Task from the team manager:\n'+message]));
+  hold();
+  assert.ok((await batch).every(r=>r.delivery==='sent'));
+  sent.length=0;
+  unavailable.set('test',{status:{state:'blocked'}});
+  unavailable.set('developer',{status:{state:'working'}});
+  unavailable.set('plan',{address:'elsewhere/t7'});
+  unavailable.set('reviewer',{labels:{'octopus.team':'other','octopus.role':'reviewer'}});
+  unavailable.set(author.id,{state:'finished'});
+  unavailable.set('designer',{status:{state:'done'}});
+  const result=await dispatch(work);
+  assert.deepEqual(result.filter(r=>r.delivery==='sent').map(r=>r.role),[story.id,'designer']);
+  assert.deepEqual(sent.map(([address])=>address),['t3','t0']);
+  const status=await run({action:'status'});
+  assert.equal(status.find(p=>p.role==='developer').status,'working');
+  assert.ok(status.find(p=>p.role==='plan').error);
+  assert.equal((await dispatch([{role:story.id,message:'Revise'}]))[0].delivery,'sent');
+});
+
+test('a follow-up goes only to the live manager, never to a blocked manager or a reused address',async()=>{
+  const members=roster(['manager',story.id],initialTypes);
+  const current=members.map((m,i)=>({address:`build/t${i}`,state:'live',cwd:dir,labels:{'octopus.team':id,
+    'octopus.role':m.role,'octopus.dispatch':'on','octopus.roster':JSON.stringify(members.map(p=>[p.key,p.title]))}}));
+  let manager={...current[0],status:{state:'idle'}};
+  const sent=[];
+  const exec=async (_bin,args)=>{
+    if (args[0]==='get') return {code:0,stdout:JSON.stringify(manager)};
+    sent.push(args);return {code:0};
+  };
+  const assign=()=>openTeam(2,paths,current,'unused',exec,read,{},null,members,null,'New objective');
+  await assign();
+  assert.deepEqual(sent,[['send','--json','--if','idle','build/t0','Team goal:\nNew objective']]);
+  manager.status.state='blocked';
+  await assert.rejects(assign(),/busy/);
+  manager.status.state='idle';manager.labels={...manager.labels,'octopus.team':'changed'};
+  await assert.rejects(assign(),/unavailable/);
+  assert.equal(sent.length,1);
 });
 
 test('a running team with a different roster is never silently repurposed', async () => {

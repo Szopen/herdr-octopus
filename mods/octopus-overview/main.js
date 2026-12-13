@@ -42,13 +42,27 @@ function teamEdges(count,c) {
   return paint(path,c);
 }
 
+// Large rosters fan out above and below a single manager. No horizontal
+// scrolling, and no peer appears to hand off to another peer.
+function branches(count, width, up, color) {
+  const mid=width/2, start=up?HEAD:0, end=up?2:HEAD-2;
+  const path=PathBuilder.stroke(1.6).move_to(mid,start).line_to(mid,HEAD/2);
+  for (let i=0;i<count;i++) {
+    const x=mid+(i-(count-1)/2)*(W+GAP), tail=end+(up?5:-5);
+    path.move_to(mid,HEAD/2).line_to(x,HEAD/2).line_to(x,end);
+    path.move_to(x-4,tail).line_to(x,end).line_to(x+4,tail);
+  }
+  return div().relative().h(HEAD).w(width).child(paint(path,color));
+}
+
 export default class Overview extends View {
   init() {
     const p = props() ?? {};
     this.origin = p.origin;
     this.draft = p.draft;
     this.selected = p.flowId;
-    this.mode = p.flowId ? 'flows' : 'live';
+    this.teamDraft = p.team;
+    this.mode = p.flowId ? 'flows' : p.team ? 'teams' : 'live';
   }
   focus(address) {
     if (!terminals().some(t => t.address===address && t.state==='live')) return;
@@ -97,12 +111,25 @@ export default class Overview extends View {
   team(team,t) {
     const nodes=team.manager?[team.manager,...team.members]:team.members;
     const connected=team.manager && team.members.length>0;
-    const width=nodes.length*(W+GAP)-GAP;
-    const content=v_flex().relative().flex_none().w(width).pt(connected?HEAD:0)
-      .when(Boolean(connected),el=>el.child(teamEdges(nodes.length,t.accent)))
-      .child(h_flex().gap(GAP).children(nodes.map(n=>this.card(n,t))));
-    return this.board('TEAM',team.name,`${team.host}   /   ${nodes.length} live   /   ${team.id.slice(-6)}`,
-      h_flex().id('team-'+team.id).h(H+(connected?HEAD:0)+8).overflow_x_scrollbar().child(content),t);
+    const info=team.preview ? `${team.host}   /   ${nodes.length} members   /   ${connected?'Manager dispatch · No stage order':'Independent agents'}` :
+      `${team.host}   /   ${nodes.length} live   /   ${team.id.slice(-6)}`;
+    const cards=list=>h_flex().justify_center().gap(GAP).children(list.map(n=>this.card(n,t)));
+    let body;
+    if (!connected) {
+      body=cards(nodes).flex_wrap();
+    } else if (nodes.length>4) {
+      const split=Math.ceil(team.members.length/2), width=split*(W+GAP)-GAP;
+      body=v_flex().items_center()
+        .child(cards(team.members.slice(0,split)))
+        .child(branches(split,width,true,t.accent))
+        .child(this.card(team.manager,t))
+        .child(branches(team.members.length-split,width,false,t.accent))
+        .child(cards(team.members.slice(split)));
+    } else {
+      body=v_flex().relative().w(nodes.length*(W+GAP)-GAP).pt(HEAD)
+        .child(teamEdges(nodes.length,t.accent)).child(cards(nodes));
+    }
+    return this.board(team.preview?'PREVIEW':'TEAM',team.name,info,body,t);
   }
   render() {
     const t=theme(), data=snapshot(hosts,shared('octopus.history') || [],terminals(),agents(),machines(),this.draft);
@@ -119,6 +146,12 @@ export default class Overview extends View {
       for (const f of flows) if (!f.closed || f.columns.some(g=>g.some(n=>n.address))) items.push(this.flow(f,t));
       if (independent.length) items.push(this.board('AGENTS','Independent',`${independent.length} live`,
         h_flex().flex_wrap().gap(GAP).children(independent.map(n=>this.card({...n,name:n.project?`${n.project} / ${n.name}`:n.name},t))),t));
+    }
+    if (this.mode==='teams' && this.teamDraft) {
+      const draft=this.teamDraft;
+      const nodes=draft.members.map(m=>({...m,host:draft.host,state:'planned'}));
+      const manager=draft.managed ? nodes.find(n=>n.role==='manager') : null;
+      items.push(this.team({id:'draft',name:draft.name,host:draft.host,preview:true,manager,members:nodes.filter(n=>n!==manager)},t));
     }
     if (this.mode==='live' || this.mode==='teams') for (const group of teams) items.push(this.team(group,t));
     const empty=this.mode==='flows'?'Start a flow in Octopus to see stages and handoffs.':this.mode==='teams'?'Open a project team in Octopus to see its members.':'No active agents or flows on configured machines.';

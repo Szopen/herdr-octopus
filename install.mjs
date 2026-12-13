@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
-const runtimeFiles = ['bridge.ts', 'team.ts', 'sync.mjs'];
+const runtimeFiles = ['bridge.ts', 'team.ts', 'dispatch.mjs', 'sync.mjs'];
 const roles = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', 'opinion', 'lead'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {

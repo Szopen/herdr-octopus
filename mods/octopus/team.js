@@ -1,6 +1,7 @@
-import { hosts, step, folder, preflight } from './flow.js';
+import { hosts, step, folder, preflight, validate } from './flow.js';
 import { projects as favorites } from './hosts.js';
 import { agentCommand, baseProfile } from './profiles.js';
+import { roster } from './roster.js';
 
 export const teamSteps = () => [
   step(0,'manager','Break down the task and clarify responsibilities and acceptance criteria.'),
@@ -8,16 +9,40 @@ export const teamSteps = () => [
   step(0,'developer','Implement and test only the approved design.'),
   step(0,'reviewer','Compare the actual changes with the acceptance criteria.'),
 ];
-export const projects = favorites.map(p => ({ ...p, paths: { [p.host]: p.path }, steps:teamSteps().map(s => ({ ...s, host:p.host })) }));
+export const projects = favorites.map(p => ({ ...p, team:true, paths: { [p.host]: p.path }, steps:teamSteps().map(s => ({ ...s, host:p.host })) }));
+
+export const canDelegate = (members, profiles) => members.length > 1 && members.some(m=>m.role==='manager') &&
+  (!profiles.manager || profiles.manager.tools.includes('team'));
+
+// Copy, never mutate, the flow. Notes are responsibilities, not automatic tasks.
+export async function projectTeam(host, steps, types, readTextFile) {
+  if (!hosts[host]) throw new Error('Select one machine for the team.');
+  const ids = steps.map(s=>s.role);
+  const members = roster(ids,types);
+  if (!ids.includes('manager') || ids.length<2) throw new Error('Include an Agent Manager and at least one teammate.');
+  const profiles = {};
+  for (const [index, member] of members.entries()) {
+    const s = steps[index];
+    if (s.type && (member.title!==s.type.title || member.brief!==s.type.brief)) throw new Error('A custom role differs from its library copy. Review the role before importing.');
+    const p = s.profile || await baseProfile(hosts[host],s.role,false,readTextFile,s.type);
+    const tools = s.role==='manager' ? [...p.tools,'team'] : p.tools;
+    const system = s.note ? `${p.system}\nProject responsibility: ${s.note}` : p.system;
+    profiles[s.role] = {...p,system,tools};
+  }
+  validate(steps.map(s=>({...s,host,parallel:false,profile:profiles[s.role]})),true);
+  return {ids,profiles};
+}
 
 const signature = members => JSON.stringify(members.map(m => [m.key,m.title]));
-export async function teamArgs(host, cwd, id, member, profile, exec, project, members) {
+export async function teamArgs(host, cwd, id, member, profile, exec, project, members, goal = '') {
   const h = hosts[host];
   const cmd = await agentCommand(h,cwd,member.role,profile,exec,{teamId:id,project,type:member.type,members});
-  if (profile.first) cmd.push('Initial task:\n' + profile.first);
+  const task = [profile.first && 'Initial task:\n'+profile.first, member.role==='manager' && goal && 'Team goal:\n'+goal].filter(Boolean);
+  if (task.length) cmd.push(task.join('\n\n'));
   return ['run','--bg','--json','--no-parent','--cwd',cwd, ...(h.on ? ['--on',h.on] : []), '--name',member.key + '-' + id,
     '--label', 'herdr.space=sp' + id, '--label', 'herdr.tab=t' + id + members.indexOf(member),
     '--label','octopus.team=' + id, '--label','octopus.role=' + member.key, '--label','octopus.roster='+signature(members), '--label','where=' + member.title,
+    ...(member.role==='manager' ? ['--label','octopus.dispatch='+(canDelegate(members,{manager:profile})?'on':'off')] : []),
     '--', ...cmd];
 }
 
@@ -28,8 +53,10 @@ export function teamTerminals(host, path, live) {
     t.address.slice(0,t.address.lastIndexOf('/') + 1) === prefix && t.cwd?.replaceAll('\\','/').replace(/\/+$/, '') === cwd);
 }
 
-export async function openTeam(host, paths, live, newId, exec, readTextFile, profiles, project, members, approve) {
+export async function openTeam(host, paths, live, newId, exec, readTextFile, profiles, project, members, approve, goal = '') {
   if (!hosts[host]) throw new Error('Choose one machine for the team.');
+  if (goal && !canDelegate(members,profiles)) throw new Error('Select a manager with the team tool and at least one teammate.');
+  if (goal.length>4000) throw new Error('Keep the team goal under 4,001 characters.');
   const cwd = folder(step(host,'manager'), paths).replaceAll('\\','/');
   const h = hosts[host], prefix = h.on ? h.on + '/' : '';
   const candidates = teamTerminals(host,cwd,live);
@@ -46,21 +73,35 @@ export async function openTeam(host, paths, live, newId, exec, readTextFile, pro
   const id = matching.at(-1)?.labels['octopus.team'] || newId.padStart(20,'0');
   const missing = members.filter(m => !matching.some(t => t.labels['octopus.team'] === id && t.labels['octopus.role'] === m.key));
   const space = prefix + 'sp' + id;
+  const managerTerminal = matching.find(t => t.labels['octopus.team']===id && t.labels['octopus.role']==='manager');
+  if (goal && managerTerminal && managerTerminal.labels['octopus.dispatch']!=='on') throw new Error('This manager was not started with team dispatch. Choose + New team.');
   if (missing.length) {
     const initial = missing.filter(m => profiles[m.role]?.first);
     if (initial.length && !approve(initial)) return null;
     await preflight(missing.map(m => ({...step(host,m.role),type:m.type,profile:profiles[m.role]})), paths, exec, {[host]:project}, true);
     // A manager with an initial assignment must not dispatch before its peers exist.
     const manager=missing.findIndex(m=>m.role==='manager');
-    if (profiles.manager?.first && manager>=0) missing.push(...missing.splice(manager,1));
+    if ((goal || profiles.manager?.first) && manager>=0) missing.push(...missing.splice(manager,1));
     const commands = await Promise.all(missing.map(async m => {
       const profile = profiles[m.role] || await baseProfile(h,m.role,true,readTextFile,m.type);
-      return teamArgs(host,cwd,id,m,profile,exec,project,members);
+      return teamArgs(host,cwd,id,m,profile,exec,project,members,goal);
     }));
     for (const cmd of commands) {
       const result = await exec(hosts[0].hc,cmd,{timeout:30000});
       if (result.code || JSON.parse(result.stdout).state !== 'live') throw new Error(result.stderr || 'A team member failed to start. Check the terminal.');
     }
+  }
+  if (goal && managerTerminal) {
+    const detail = await exec(hosts[0].hc,['get',managerTerminal.address,'--json'],{timeout:10000});
+    if (detail.code) throw new Error(detail.stderr);
+    const t = JSON.parse(detail.stdout);
+    if (t.state!=='live' || t.address!==managerTerminal.address || t.labels?.['octopus.team']!==id ||
+        t.labels['octopus.role']!=='manager' || t.labels['octopus.dispatch']!=='on' || !['idle','done'].includes(t.status?.state)) {
+      throw new Error('Manager unavailable or busy. Check its terminal. No goal sent.');
+    }
+    const guard = t.status.state==='idle' ? ['--if','idle'] : [];
+    const result = await exec(hosts[0].hc,['send','--json',...guard,t.address,'Team goal:\n'+goal],{timeout:70000});
+    if (result.code) throw new Error('Delivery unconfirmed. Check the manager tab before retrying.');
   }
   return { space, name: cwd.split('/').filter(Boolean).pop() || cwd, tabs: members.map((m,i) => ({id:prefix + 't' + id + i, name:m.title})) };
 }

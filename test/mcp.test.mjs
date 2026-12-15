@@ -435,11 +435,14 @@ test('octopus_git takes git only from absolute PATH folders, never from the proj
   const marks = fresh('marks'), dir = repo(), bin = join(dir, 'node_modules/.bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'git'), `#!/bin/sh\n${touch(marks, 'planted')}\necho planted\n`, { mode: 0o755 });
-  const saved = process.env.PATH;
+  const saved = process.env.PATH, start = process.cwd();
   process.env.PATH = ['node_modules/.bin', '.', saved].join(delimiter);
+  // The MCP server runs in the project folder, where a relative entry finds the planted git.
+  process.chdir(dir);
   try {
     assert.match(await runGit(views.status, dir), /^## main$/m);
   } finally {
+    process.chdir(start);
     process.env.PATH = saved;
   }
   assert.deepEqual(readdirSync(marks), []);

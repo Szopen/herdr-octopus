@@ -8,8 +8,8 @@ import { roleName } from './roster.js';
 import { membersFor, RoleEditor, teams, types } from './role-editor.js';
 import { agentCommand, baseProfile, canEdit, projectKey } from './profiles.js';
 import { ProfileEditor } from './profile-editor.js';
-import { choiceTitle, ModelPicker } from './model-picker.js';
-import { defaultModel, plainCommand, selection } from './models.js';
+import { ModelPicker } from './model-picker.js';
+import { choiceTitle, defaultModel, plainCommand, selection } from './models.js';
 import { agentTitle } from './agents.js';
 import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
 import { ready as syncReady, syncCommand, syncSummary } from './sync.js';
@@ -443,12 +443,14 @@ export default class Workshop extends View {
       .child(v_flex().id('steps').flex_1().min_h(0).overflow_y_scrollbar().gap(6).children(this.lines.map((s,i) => {
         if (i === 0 || !s.parallel) level++;
         const isWrite = canEdit(s), host=this.host==='all'?s.host:this.host;
-        const choice=selection(hosts[host],s.profile,projectModel(host,this.dirs[host].value()));
+        const choice=selection(hosts[host],s.profile,projectModel(host,this.dirs[host].value())), title=choiceTitle(choice);
         return row().flex_shrink_0().rounded(8).bg(t.surface).p(6)
           .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
           .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
           .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
-          .child(button('agent'+i,choiceTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${agentTitle(choice.agent)} · ${choice.model} · Edit this step’s agent, model, instructions, skills and tools`).w(150).overflow_hidden().text_color(s.profile?.model?t.accent:t.foreground))
+          // A long title ends in an ellipsis; the tooltip has all of it.
+          .child(button('agent'+i,div().min_w(0).truncate().child(choiceTitle(choice,true)),cx=>this.editProfile(cx,s,false),false,
+            `${title}\nEdit this step’s agent, model, instructions, skills and tools`).w(150).text_color(s.profile?.model?t.accent:t.foreground))
           .child(slot(field(s.note))).child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
           .child(button('rm'+i,'×', () => { if (this.lines.length > 1) this.lines.splice(i,1)[0].note.release(); },false,'Remove step'));
       })))

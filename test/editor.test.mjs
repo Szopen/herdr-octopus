@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { adapters } from '../runtime/agents/index.mjs';
+
+// The mods run in Herdr, which provides gpui-kit, gpui-base and herdr. These stand-ins record what a render
+// shows (text, tooltips, checkboxes, opacity) and the click handler of each element id.
+const stubs = {
+  'gpui-kit': `export const screen = { texts: [], tips: new Map(), handlers: new Map(), checked: new Map(), opacity: new Map() };
+export function reset() { screen.texts.length = 0; for (const m of [screen.tips, screen.handlers, screen.checked, screen.opacity]) m.clear(); }
+export function el(id = null) {
+  const proxy = new Proxy(function () {}, { get(_, prop) {
+    if (prop === 'then') return undefined;
+    if (prop === 'id') return v => { id = v; return proxy; };
+    if (prop === 'when') return (c, fn) => { if (c) fn(proxy); return proxy; };
+    if (prop === 'hover') return fn => { fn(el()); return proxy; };
+    if (prop === 'on_click' || prop === 'on_change') return fn => { if (id !== null) screen.handlers.set(id, fn); return proxy; };
+    if (prop === 'checked') return v => { if (id !== null) screen.checked.set(id, v); return proxy; };
+    if (prop === 'opacity') return v => { if (id !== null) screen.opacity.set(id, v); return proxy; };
+    if (prop === 'tooltip') return v => { if (id !== null) screen.tips.set(id, v); screen.texts.push(v); return proxy; };
+    if (prop === 'child') return v => { if (typeof v === 'string') screen.texts.push(v); return proxy; };
+    if (prop === 'children') return list => { for (const v of list) if (typeof v === 'string') screen.texts.push(v); return proxy; };
+    return () => proxy;
+  } });
+  return proxy;
+}
+export class View {}
+export const div = () => el(), svg = () => el();
+export const PathBuilder = { stroke: () => el() };`,
+  'gpui-base': `import { el } from 'gpui-kit';
+export const v_flex = () => el(), h_flex = () => el();
+const state = ({ value = '' } = {}) => { let v = value; const on = {};
+  return { value: () => v, set_value: x => { v = x; }, on: (e, f) => { on[e] = f; }, emit: (e, cx) => on[e]?.(null, cx), release() {} }; };
+export const InputState = { new: state }, TextareaState = { new: state };
+export const Input = { new: () => el() }, Textarea = { new: () => el() }, Checkbox = { new: id => el(id) };`,
+  herdr: `export const world = { shared: new Map(), exec: null, machines: [], spaces: [], terminals: [], agents: [], known: [], runs: [] };
+export const checking = () => false;
+export const theme = () => new Proxy({}, { get: (_, key) => String(key) });
+export const shared = key => world.shared.get(key);
+export const setShared = (key, value) => { world.shared.set(key, structuredClone(value)); };
+export const exec = (...args) => world.exec(...args);
+export const knownAgents = async () => world.known;
+export const focused = () => null, spaces = () => world.spaces, terminals = () => world.terminals, machines = () => world.machines;
+export const agents = () => world.agents, panes = () => [], props = () => ({ overlay: 'overlay' });
+export const closeOverlay = () => {}, openOverlay = () => {}, run = (name, args) => { world.runs.push([name, args]); };
+export const readTextFile = async () => null, pickFolder = async () => null;`,
+};
+
+const dir = await realpath(await mkdtemp(join(tmpdir(), 'octopus editor ')));
+after(() => rm(dir, {recursive:true,force:true}));
+for (const [name, code] of Object.entries(stubs)) {
+  await mkdir(join(dir,'node_modules',name),{recursive:true});
+  await writeFile(join(dir,'node_modules',name,'package.json'),JSON.stringify({name,type:'module',exports:'./index.js'}));
+  await writeFile(join(dir,'node_modules',name,'index.js'),code);
+}
+const host = {title:'Local', on:null, home:dir, root:dir, node:'node', hc:'hc', path:'', mcp:false, platform:process.platform,
+  templates:join(dir,'templates'), agent:'omp', model:'lab/fast', effort:'high', omp:'omp',
+  agents:{omp:{bin:'omp',version:'19.6.1'},claude:{bin:'claude',version:'2.1.325'}}};
+const meta = await readFile(new URL('../runtime/agents/meta.mjs',import.meta.url),'utf8');
+// Each mod gets what the installer gives it. The Octopus copy also knows Lite, a stand-in for an agent
+// that can ask only before writes and cannot load selected skills only.
+const octopus = join(dir,'octopus'), fleet = join(dir,'fleet');
+await cp(new URL('../mods/octopus/',import.meta.url),octopus,{recursive:true});
+await writeFile(join(octopus,'agents.js'),meta+`\nagents.lite = {...agents.claude, id:'lite', title:'Lite', approvals:['write']};\nagentIds.push('lite');\n`);
+await cp(new URL('../runtime/roles.mjs',import.meta.url),join(octopus,'roles.js'));
+await mkdir(fleet);
+await cp(new URL('../mods/octopus-fleet/main.js',import.meta.url),join(fleet,'main.js'));
+await writeFile(join(fleet,'agents.js'),meta);
+for (const folder of [octopus, fleet]) {
+  await writeFile(join(folder,'package.json'),'{"type":"module"}');
+  await writeFile(join(folder,'hosts.js'),`export const hosts=${JSON.stringify([host])}, projects=[];`);
+}
+const load = (folder, file) => import(pathToFileURL(join(folder,file)).href);
+const { screen, reset } = await import(pathToFileURL(join(dir,'node_modules','gpui-kit','index.js')).href);
+const { world } = await import(pathToFileURL(join(dir,'node_modules','herdr','index.js')).href);
+const { hosts } = await load(octopus,'hosts.js');
+const { roles } = await load(octopus,'roles.js');
+const { step } = await load(octopus,'flow.js');
+const models = await load(octopus,'models.js');
+const profiles = await load(octopus,'profiles.js');
+const { ModelPicker } = await load(octopus,'model-picker.js');
+const { ProfileEditor } = await load(octopus,'profile-editor.js');
+const { default: Workshop } = await load(octopus,'main.js');
+const fleetMod = await load(fleet,'main.js');
+
+const catalogs = {
+  omp:{list:[{id:'lab/fast',name:'Lab Fast',provider:'lab',efforts:['low','high'],context:200000,vision:true},
+    {id:'lab/deep',name:'Lab Deep',provider:'lab',efforts:[],context:100000,vision:false}],open:false},
+  claude:adapters.claude.models(),
+};
+const skills = ['a','b'].map(name => ({id:`~/.claude/skills/${name}`,name,file:`${dir}/${name}/SKILL.md`,dir:`${dir}/${name}`}));
+const reply = value => ({code:0,stdout:JSON.stringify(value),stderr:''});
+// Answers agent.mjs at once: the model lists, the skill list and launch preparation.
+const runtime = (more = () => { throw new Error('Not run in tests'); }) => async (bin, argv) => {
+  const at = argv.indexOf('models');
+  if (at >= 0) return reply(catalogs[argv[at+1]]);
+  if (argv.includes('skills')) return reply(skills);
+  if (argv.includes('prepare')) return reply({argv:[JSON.parse(argv.at(-1)).agent],promptArgs:['--'],warnings:[]});
+  return more(bin, argv);
+};
+const pending = [];
+const cx = {notify() {}, spawn(fn) { const p = Promise.resolve().then(() => fn(cx)); pending.push(p); return p; }, timer:{after() {}}};
+const settle = async () => { while (pending.length) await pending.shift(); };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const render = view => { reset(); view.render(); return screen; };
+const shows = (view, text) => render(view).texts.includes(text);
+async function click(view, id, value = null, wait = settle) {
+  const handler = render(view).handlers.get(id);
+  assert.ok(handler, `${id} is not on the screen`);
+  handler(value, cx);
+  await wait();
+}
+
+const ompDefault = {agent:'omp',model:'lab/fast',effort:'high'}, claudeDefault = {agent:'claude',model:'opus',effort:''};
+const freeze = p => Object.freeze({...p, tools:Object.freeze([...p.tools]), skills:Object.freeze([...p.skills])});
+// An OMP profile from the editor: every-tool approval, ast_edit and two selected skills only.
+const stored = freeze({system:roles.developer.system, first:'', agent:'', model:'', effort:'', approval:'always-ask',
+  tools:[...roles.developer.tools,'ast_edit'], mode:'pick', skills:skills.map(s => s.id)});
+function open(profile, project, role = 'developer', team = true) {
+  const out = {};
+  const editor = new ProfileEditor(hosts[0],dir,role,team,profile,p => { out.saved = p; },() => { out.cancelled = true; },project);
+  editor.openModel(cx);
+  return {editor, out};
+}
+
+test('choice titles capitalise Claude Code aliases and keep exact IDs as typed', () => {
+  const title = models.choiceTitle;
+  assert.equal(title({agent:'claude',model:'opus',effort:''}),'Claude Code · Opus');
+  assert.equal(title({agent:'claude',model:'sonnet',effort:'high'},true),'Claude Code · Sonnet · high');
+  assert.deepEqual(['fable','haiku'].map(model => title({agent:'claude',model,effort:''})),['Claude Code · Fable','Claude Code · Haiku']);
+  assert.equal(title({agent:'claude',model:'claude-opus-4-1',effort:''}),'Claude Code · claude-opus-4-1');
+  assert.equal(title({agent:'claude',model:'us.anthropic.claude-opus-4-1-20250805-v1:0',effort:'max'},true),
+    'Claude Code · us.anthropic.claude-opus-4-1-20250805-v1:0 · max');
+  assert.equal(title({agent:'claude',model:'',effort:''}),'Claude Code · No model');
+  // OMP catalog IDs are shortened as before.
+  assert.equal(title({agent:'omp',model:'lab/fast',effort:'high'},true),'OMP · '+models.modelTitle({model:'lab/fast',effort:'high'},true));
+});
+
+test('a typed model ID resolves to a listed model or, where the list is open, to that exact ID', () => {
+  const typed = models.typedChoice;
+  assert.deepEqual(typed(catalogs.claude,'claude','opus','max'),{agent:'claude',model:'opus',effort:'max'});
+  for (const id of ['claude-opus-4-1','us.anthropic.claude-opus-4-1-20250805-v1:0','claude-opus-4-1@20250805',
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3']) {
+    assert.deepEqual(typed(catalogs.claude,'claude',id,'xhigh'),{agent:'claude',model:id,effort:'xhigh'},id);
+  }
+  assert.throws(() => typed(catalogs.claude,'claude','bad id!','high'),{message:'Enter a valid Claude Code model ID.'});
+  assert.deepEqual(typed(catalogs.omp,'omp','lab/fast','high'),{agent:'omp',model:'lab/fast',effort:'high'});
+  assert.deepEqual(typed(catalogs.omp,'omp','lab/deep','high'),{agent:'omp',model:'lab/deep',effort:''});
+  assert.throws(() => typed(catalogs.omp,'omp','lab/unlisted',''),{message:'Enter a valid OMP model ID.'});
+});
+
+test('only the latest of overlapping catalog loads may show its result', () => {
+  const begin = models.latestOnly();
+  const first = begin(), second = begin();
+  assert.deepEqual([first(),second()],[false,true]);
+  const third = begin();
+  assert.deepEqual([first(),second(),third()],[false,false,true]);
+});
+
+test('the model picker applies a typed model ID on save, refuses one it cannot use and clears it when a row is chosen', async () => {
+  world.exec = runtime();
+  const picker = new ModelPicker(hosts[0],dir,{agent:'claude',model:'sonnet',effort:'high'},ompDefault,'Machine default');
+  picker.load(cx); await settle();
+  picker.exact.set_value('claude-opus-4-1');
+  assert.deepEqual(picker.validate(),{agent:'claude',model:'claude-opus-4-1',effort:'high'});
+  picker.exact.set_value('bad id!');
+  assert.throws(() => picker.validate(),{message:'Enter a valid Claude Code model ID.'});
+  assert.equal(picker.current().model,'claude-opus-4-1');
+  await click(picker,'m-haiku');
+  assert.equal(picker.exact.value(),'');
+  assert.deepEqual(picker.validate(),{agent:'claude',model:'haiku',effort:'high'});
+  picker.exact.set_value('claude-sonnet-4-5'); picker.exact.emit('submit',cx);
+  assert.deepEqual(picker.choice,{agent:'claude',model:'claude-sonnet-4-5',effort:'high'});
+  // Dropping the override also drops the typed ID, so saving cannot bring it back.
+  await click(picker,'inherit-model');
+  assert.equal(picker.exact.value(),'');
+  assert.equal(picker.validate(),null);
+  assert.deepEqual(picker.current(),ompDefault);
+});
+
+test('a late catalog from an earlier load never replaces a later one', async () => {
+  const calls = [];
+  world.exec = (bin, argv) => new Promise(resolve => calls.push(fail => resolve(fail ? {code:1,stdout:'',stderr:fail} : reply(catalogs[argv.at(-1)]))));
+  const picker = new ModelPicker(hosts[0],dir,null,ompDefault,'Machine default');
+  try {
+    picker.load(cx); await tick();
+    await click(picker,'agent-claude',null,tick);
+    await click(picker,'agent-omp',null,tick);
+    calls[2](); await tick();
+    assert.deepEqual([picker.loaded,picker.loading,picker.catalog.list.length],['omp',false,2]);
+    await click(picker,'models-refresh',null,tick);
+    assert.equal(picker.loading,'omp');
+    calls[0]('The first OMP list failed.'); await tick();
+    calls[1](); await tick();
+    assert.deepEqual([picker.error,picker.loading,picker.catalog],['','omp',null]);
+    calls[3](); await tick();
+    assert.deepEqual([picker.error,picker.loading,picker.loaded,picker.catalog.list.map(m => m.id)],['',false,'omp',['lab/fast','lab/deep']]);
+  } finally {
+    // Answer every load, so no later test waits on one.
+    for (const answer of calls) answer();
+    await settle();
+  }
+});

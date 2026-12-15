@@ -1,4 +1,4 @@
-import { agentOf, validEffort, validModel } from './agents.js';
+import { agentIds, agentOf, agentTitle, validEffort, validModel } from './agents.js';
 
 export function defaultModel(h) {
   return { agent:h.agent, model:h.model, effort:h.effort };
@@ -13,6 +13,27 @@ export function selection(h, profile, project) {
 export function modelTitle({model,effort},compact=false) {
   const id = model.slice(model.lastIndexOf('/')+1).replace(/^gpt-/i,compact?'':'GPT ').replace(/-([a-z])/g,(_,c)=>' '+c.toUpperCase());
   return id + (effort ? ' · '+effort : '');
+}
+// "<agent> · <model> · <effort>" for buttons, cards and rows. An agent whose model list is open (Claude Code)
+// shows an alias capitalised and an exact ID as typed; a catalog ID is shortened by modelTitle.
+export function choiceTitle(choice, compact = false) {
+  const {agent, model, effort} = choice;
+  if (!model) return agentTitle(agent) + ' · No model';
+  if (!agentIds.includes(agent) || !agentOf(agent).openModels) return agentTitle(agent) + ' · ' + modelTitle(choice,compact);
+  return agentTitle(agent) + ' · ' + (/^[a-z]+$/.test(model) ? model[0].toUpperCase() + model.slice(1) : model) + (effort ? ' · '+effort : '');
+}
+// The choice an exact model ID typed in the picker gives: the listed model, or on an open list any well-formed
+// ID. The effort carries over when the model offers it.
+export function typedChoice(catalog, agent, id, effort = '') {
+  const listed = catalog?.list.find(m=>m.id===id);
+  if (listed) return {agent,model:listed.id,effort:(listed.efforts || []).includes(effort) ? effort : ''};
+  if (!catalog?.open || !agentIds.includes(agent) || !validModel(agent,id)) throw new Error(`Enter a valid ${agentTitle(agent)} model ID.`);
+  return {agent,model:id,effort:(agentOf(agent).efforts || []).includes(effort) ? effort : ''};
+}
+// Of overlapping loads only the latest may show its result: each call starts a load and returns its check.
+export function latestOnly() {
+  let last = 0;
+  return () => { const mine = ++last; return () => mine === last; };
 }
 export function runtimeCall(h, ...args) {
   const call = [h.node, h.home + '/.herdr/octopus/agent.mjs', ...args];

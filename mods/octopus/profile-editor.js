@@ -5,8 +5,8 @@ import { button, checkbox, field, input, label, row, slot, text } from './ui.js'
 import { roleName } from './roster.js';
 import { agents, agentTitle, normalizeTools } from './agents.js';
 import { availableTools, catalog, risky, toolNames, validateProfile } from './profiles.js';
-import { selection } from './models.js';
-import { choiceTitle, ModelPicker } from './model-picker.js';
+import { choiceTitle, selection } from './models.js';
+import { ModelPicker } from './model-picker.js';
 
 const modeNames = {auto:'Discovery', pick:'Selected only', none:'Off'};
 const modeTips = {auto:'Find skills on this machine and in the project, and add the ones you select',
@@ -24,7 +24,7 @@ export class ProfileEditor {
     this.first=TextareaState.new({rows:3,placeholder:team?'Leave blank to start without a task.':'Optional instructions to send with the flow task.'});
     this.first.set_value(profile.first);
     const override=profile.model || profile.effort ? selection(h,profile,project) : null;
-    this.model=new ModelPicker(h,cwd,override,selection(h,null,project),'Use project model');
+    this.model=new ModelPicker(h,cwd,override,selection(h,null,project),'Project default');
     this.search=input('','Search skills…'); this.search.on('change',(_,cx)=>cx.notify());
     this.follow();
   }

@@ -8,8 +8,11 @@ export const agents = {
     mcp: ['off', 'read', 'all'],
     skills: ['auto', 'pick', 'none'],
     efforts: null, // per model, from the catalog
+    autoEffort: true, // 'auto' is accepted whatever the model lists
+    askCoversMcp: true, // always-ask also asks before tools from the user's own MCP servers
+    skillsByName: false, // each selected skill is passed as its SKILL.md file
     openModels: false,
-    modelPattern: /^[\w.-]+\/[^\s,\x00]+$/,
+    modelPattern: /^[A-Za-z0-9][\w.-]*\/[^\s,\x00]+$/,
     plain: ({ model, effort }) => ['--model', model, ...(effort ? ['--thinking', effort] : [])],
   },
   claude: {
@@ -19,8 +22,12 @@ export const agents = {
     mcp: ['off', 'all'],
     skills: ['auto', 'none'],
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    autoEffort: false,
+    askCoversMcp: false, // permissions.ask names only built-in tools and Octopus's own server
+    skillsByName: true, // each selected skill is linked as .claude/skills/<folder name>
     openModels: true,
-    modelPattern: /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}$/,
+    // Aliases and exact IDs, including Bedrock (us.anthropic.…-v1:0), Vertex (…@20250929) and ARNs.
+    modelPattern: /^[A-Za-z0-9][A-Za-z0-9._:@\/\[\]-]{0,119}$/,
     plain: ({ model, effort }) => ['--model', model, ...(effort ? ['--effort', effort] : [])],
   },
 };
@@ -49,7 +56,10 @@ export function validModel(agent, model) {
 export function validEffort(agent, effort, modelEfforts) {
   const entry = agentOf(agent);
   if (typeof effort !== 'string') return false;
-  if (effort === '' || (agent === 'omp' && effort === 'auto')) return true;
+  if (effort === '') return true;
+  // An effort becomes a command-line argument, so its shape is checked before any list.
+  if (!/^[a-z]+$/.test(effort)) return false;
+  if (entry.autoEffort && effort === 'auto') return true;
   const levels = Array.isArray(modelEfforts) ? modelEfforts : entry.efforts;
   return levels === null || levels.includes(effort);
 }

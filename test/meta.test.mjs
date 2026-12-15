@@ -41,11 +41,53 @@ test('tools the agent lacks are dropped without reordering the rest', () => {
 });
 
 test('model IDs follow each agent’s pattern and must be strings', () => {
-  for (const model of ['lab/fast', 'openai/gpt-5.1-codex', 'anthropic/claude-opus-4-1']) assert.equal(validModel('omp', model), true, model);
+  for (const model of ['lab/fast', 'openai/gpt-5.1-codex', 'anthropic/claude-opus-4-1', '0lab/x']) assert.equal(validModel('omp', model), true, model);
   for (const model of ['fast', 'lab/', '/fast', 'lab/fa st', 'lab/a,b', '', undefined]) assert.equal(validModel('omp', model), false, String(model));
   for (const model of ['opus', 'claude-fable-5-2', 'sonnet[1m]', 'claude-opus-4.1', 'a'.repeat(80)]) assert.equal(validModel('claude', model), true, model);
-  for (const model of ['-opus', 'opus 4', 'lab/opus', 'a'.repeat(81), '', 42, null]) assert.equal(validModel('claude', model), false, String(model));
+  for (const model of ['-opus', 'opus 4', 'opus,haiku', '', 42, null]) assert.equal(validModel('claude', model), false, String(model));
   assert.throws(() => validModel('codex', 'x'), /Unknown agent/);
+});
+
+// Claude Code takes provider model IDs too: Bedrock, Vertex and inference profile ARNs.
+test('Claude Code accepts Bedrock and Vertex model IDs up to 120 characters', () => {
+  for (const model of ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'claude-sonnet-4-5@20250929', 'lab/opus',
+    'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3', 'a'.repeat(120)]) {
+    assert.equal(validModel('claude', model), true, model);
+  }
+  for (const model of ['a'.repeat(121), ':opus', '@20250929', '/opus', 'opus\n', 'opus\0']) assert.equal(validModel('claude', model), false, model);
+});
+
+// A model ID becomes a command-line argument, so it must never look like an option.
+test('no agent accepts a model that starts with anything but a letter or digit', () => {
+  for (const model of ['-x/--y', '--model/x', '.lab/x', '_lab/x']) assert.equal(validModel('omp', model), false, model);
+  for (const model of ['-opus', '--help', '.opus', '_opus', '[1m]']) assert.equal(validModel('claude', model), false, model);
+});
+
+test('an effort is lowercase letters or nothing for every agent, before any list is checked', () => {
+  for (const effort of ['--help', '-x', 'x\ny', 'High', 'x-high', ' high', 'high ', 'é']) {
+    assert.equal(validEffort('omp', effort), false, effort);
+    assert.equal(validEffort('omp', effort, [effort]), false, effort);
+    assert.equal(validEffort('claude', effort, [effort]), false, effort);
+  }
+  // OMP has no list of its own, so any word passes until the catalog says otherwise.
+  assert.equal(validEffort('omp', 'minimal'), true);
+});
+
+test('agent facts: approvals, the auto effort, approval of MCP tools and skill names', () => {
+  assert.deepEqual(agents.omp.approvals, ['write', 'always-ask']);
+  assert.deepEqual(agents.claude.approvals, ['write', 'always-ask']);
+  assert.deepEqual([agents.omp.autoEffort, agents.claude.autoEffort], [true, false]);
+  // OMP's always-ask also asks before tools from the user's own MCP servers; Claude Code's cannot.
+  assert.deepEqual([agents.omp.askCoversMcp, agents.claude.askCoversMcp], [true, false]);
+  // Claude Code links each skill folder under its name; OMP is given each SKILL.md file.
+  assert.deepEqual([agents.omp.skillsByName, agents.claude.skillsByName], [false, true]);
+  // The auto effort comes from the agent's entry, not from its ID.
+  agents.claude.autoEffort = true;
+  try {
+    assert.equal(validEffort('claude', 'auto'), true);
+  } finally {
+    agents.claude.autoEffort = false;
+  }
 });
 
 test('an effort is checked against the model’s list, then the agent’s list, or accepted when neither exists', () => {

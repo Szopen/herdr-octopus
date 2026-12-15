@@ -29,15 +29,19 @@ const run = (bin, args) => {
   throw new Error(`Not run in tests: ${bin} ${args.join(' ')}`);
 };
 // Stands in for Herdr's exec: runs agent.mjs in-process as the machine named by options.on.
-async function exec(bin, argv, options = {}) {
+// fail: reject as Herdr's exec does on a timeout, a missing folder or an unreachable machine.
+// config: the target's own hosts.json entry, which can differ from the controller's hosts.js.
+const target = ({fail, config = h => h} = {}) => async (bin, argv, options = {}) => {
   const call = [bin, ...argv], at = call.findIndex(a => a.endsWith('/agent.mjs'));
   if (at < 0) throw new Error(`Unexpected command in tests: ${call.join(' ')}`);
+  if (fail) throw new Error(fail);
   const h = inventory.find(h => h.on === (options.on ?? null));
   try {
-    const result = await runtimeMain(call.slice(at + 1), {base:runtime, config:{hosts:[{...h,on:null}]}, run});
+    const result = await runtimeMain(call.slice(at + 1), {base:runtime, config:{hosts:[config({...h,on:null})]}, run});
     return {code:0, stdout:JSON.stringify(result), stderr:''};
   } catch (e) { return {code:1, stdout:'', stderr:e.message}; }
-}
+};
+const exec = target();
 async function fixture(count) {
   const mod = join(dir,String(count));
   await cp(new URL('../mods/octopus/',import.meta.url),mod,{recursive:true});
@@ -430,6 +434,31 @@ test('models come from the agent on the target; only an open catalog accepts an 
   await assert.rejects(callRuntime(h,dir,async()=>({code:1,stdout:'',stderr:''}),['models','omp']),/studio · The Octopus runtime failed\./);
 });
 
+test('a machine that cannot run the runtime is named once, with what to do', async () => {
+  const again = 'Run the Octopus installer again.', down = target({fail:'Timed out after 20000 ms.'});
+  await assert.rejects(callRuntime(hosts[2],dir,down,['models','omp']),{message:`build · Could not run the Octopus runtime: Timed out after 20000 ms. ${again}`});
+  for (const [stdout,reason] of [['','no output'],['Welcome to build\n{"list":[],"open":false}','unexpected output']]) {
+    await assert.rejects(callRuntime(hosts[2],dir,async()=>({code:0,stdout,stderr:''}),['models','omp']),{message:`build · Could not run the Octopus runtime: ${reason}. ${again}`});
+  }
+  await assert.rejects(callRuntime(hosts[2],dir,async()=>({code:1,stdout:'',stderr:'Skill not found: x.\n'}),['skills']),{message:'build · Skill not found: x.'});
+  // preflight puts the folder after the machine, and agentCommand the role.
+  await assert.rejects(preflight([step(2,'plan')],paths,down),{message:`build · ${dir}: Could not run the Octopus runtime: Timed out after 20000 ms. ${again}`});
+  await assert.rejects(agentCommand(hosts[2],dir,author.id,customProfile(author),down,{type:author,job:id,session:id}),
+    {message:`build · World Writer: Could not run the Octopus runtime: Timed out after 20000 ms. ${again}`});
+  await assert.rejects(agentCommand(hosts[2],dir,author.id,{...customProfile(author),mode:'pick',skills:['./.claude/skills/gone']},exec,{type:author,job:id,session:id}),
+    {message:'build · World Writer: Skill not found: ./.claude/skills/gone. Choose it again in the agent’s profile.'});
+  await assert.rejects(agentCommand({...hosts[0],model:''},dir,'reviewer',await baseProfile(hosts[0],'reviewer',false,read),exec,{job:id,session:id}),
+    {message:'Local · Reviewer: Select a model before starting an agent.'});
+});
+
+test('a target whose own hosts.json lacks an agent names the machine and the role that failed', async () => {
+  const drift = target({config:h=>({...h,agents:{omp:h.agents.omp}})}), p = {...customProfile(author),agent:'claude',model:'sonnet'};
+  const missing = 'Claude Code is not installed on this machine. Install it and run the Octopus installer again.';
+  await assert.rejects(agentCommand(hosts[2],dir,author.id,p,drift,{type:author,job:id,session:id}),{message:`build · World Writer: ${missing}`});
+  await assert.rejects(preflight([{...step(2,author.id),type:author,profile:p}],paths,drift),{message:`build · ${dir}: ${missing}`});
+  assert.equal((await agentCommand(hosts[2],dir,author.id,{...p,agent:'omp',model:'lab/deep'},drift,{type:author,job:id,session:id})).agent,'omp');
+});
+
 test('agent.mjs and plain sessions run with the target machine’s paths', () => {
   const agent = dir+'/.herdr/octopus/agent.mjs';
   assert.deepEqual(runtimeCall(hosts[0],'models','omp'),['node',[agent,'models','omp']]);
@@ -477,7 +506,7 @@ test('preflight checks each step’s agent, version and model on its machine', a
   const claude = {...step(1,'reviewer'),profile:{...reviewer,agent:'claude',model:'claude-fable-5-2',effort:'high'}};
   const omp = {...step(1,'plan','',true),profile:{...planner,model:'lab/deep',effort:'low'}};
   assert.deepEqual(await preflight([claude,omp,step(2,'test')],paths,exec),['studio · claude-fable-5-2, Lab Deep','build · Lab Deep']);
-  await assert.rejects(preflight([{...omp,profile:{...omp.profile,effort:'max'}}],paths,exec),/studio · .+: studio · Lab Deep does not support max reasoning\./);
+  await assert.rejects(preflight([{...omp,profile:{...omp.profile,effort:'max'}}],paths,exec),{message:`studio · ${dir}: Lab Deep does not support max reasoning. Choose another level.`});
   const installed = hosts[1].agents;
   try {
     hosts[1].agents = {omp:installed.omp};

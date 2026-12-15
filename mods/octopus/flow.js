@@ -1,7 +1,7 @@
 import { hosts } from './hosts.js';
 import { agentOf, compareVersions } from './agents.js';
 import { canEdit, validateProfile } from './profiles.js';
-import { listModels, requireModel, selection } from './models.js';
+import { bare, listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
 import { stages } from './stages.js';
 
@@ -91,7 +91,7 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
       const catalogs = Object.fromEntries(await Promise.all(ids.map(async id => [id, await listModels(h,id,cwd,exec)])));
       const selected = new Set(choices.map(c => requireModel(h,catalogs[c.agent],c).name));
       return `${h.title} · ${[...selected].join(', ')}`;
-    } catch (err) { throw new Error(`${h.title} · ${cwd}: ${err.message || err}`); }
+    } catch (err) { throw new Error(`${h.title} · ${cwd}: ${bare(h,err)}`); }
   }));
 }
 // Space and tab IDs in labels must be local to the target Herdr Core.

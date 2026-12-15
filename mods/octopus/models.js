@@ -18,11 +18,17 @@ export function runtimeCall(h, ...args) {
   const call = [h.node, h.home + '/.herdr/octopus/agent.mjs', ...args];
   return h.on ? ['/usr/bin/env', ['PATH='+h.path, ...call]] : [call[0], call.slice(1)];
 }
+// A failure names its machine once: a caller that adds context after the machine drops this prefix first.
+export const bare = (h, err) => { const m = String(err?.message || err), own = h.title + ' · '; return m.startsWith(own) ? m.slice(own.length) : m; };
+// Herdr's exec rejects on a timeout, a missing folder or an unreachable machine.
 export async function callRuntime(h, cwd, exec, args, timeout = 20000) {
   const [bin, argv] = runtimeCall(h, ...args);
-  const r = await exec(bin, argv, {on:h.on, cwd, timeout});
-  if (r.code) throw new Error(r.stderr.trim() || `${h.title} · The Octopus runtime failed. Run the installer again.`);
-  return JSON.parse(r.stdout);
+  const broken = reason => new Error(`${h.title} · Could not run the Octopus runtime: ${String(reason).trim().replace(/\.+$/,'')}. Run the Octopus installer again.`);
+  let r;
+  try { r = await exec(bin, argv, {on:h.on, cwd, timeout}); } catch (e) { throw broken(e?.message || e); }
+  if (r.code) throw new Error(`${h.title} · ${(r.stderr || '').trim() || 'The Octopus runtime failed. Run the Octopus installer again.'}`);
+  if (!(r.stdout || '').trim()) throw broken('no output');
+  try { return JSON.parse(r.stdout); } catch { throw broken('unexpected output'); }
 }
 // The adapter reports an empty catalog, as OMP's sign-in message did before.
 export async function listModels(h, agent, cwd, exec) {

@@ -1,8 +1,8 @@
 // Profile data is stored in the desktop app. Resolve skill paths on the selected machine only.
 import { agentOf, validModel } from './agents.js';
-import { callRuntime, selection } from './models.js';
+import { bare, callRuntime, selection } from './models.js';
 import { roles } from './roles.js';
-import { customProfile, teamGuide, validRole } from './roster.js';
+import { customProfile, roleName, teamGuide, validRole } from './roster.js';
 export const toolNames = {
   read:'Read files and URLs', grep:'Search file contents', glob:'Find files', octopus_git:'Read Git status and diffs',
   todo:'Track tasks', ask:'Ask the user a question', web_search:'Search the web', team:'Coordinate selected team members',
@@ -61,8 +61,11 @@ export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = 
     skills:{mode:profile.mode, ids:chosenSkills(profile)}, context:role !== 'opinion', job:job || null,
     team:manage ? {id:teamId, members:Object.fromEntries(peers.map(m=>[m.key,m.title]))} : null};
 }
+// In a team, the error names the member whose profile failed.
 export async function agentCommand(h, cwd, role, profile, exec, opts) {
-  const spec = buildSpec(h,cwd,role,profile,opts);
-  const {argv, promptArgs} = await callRuntime(h,cwd,exec,['prepare',JSON.stringify(spec)]);
-  return {argv, promptArgs, agent:spec.agent, session:spec.session};
+  try {
+    const spec = buildSpec(h,cwd,role,profile,opts);
+    const {argv, promptArgs} = await callRuntime(h,cwd,exec,['prepare',JSON.stringify(spec)]);
+    return {argv, promptArgs, agent:spec.agent, session:spec.session};
+  } catch (err) { throw new Error(`${h.title} · ${roleName({role,type:opts?.type}) || role}: ${bare(h,err)}`); }
 }

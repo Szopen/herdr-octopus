@@ -22,6 +22,9 @@ export async function baseProfile(h, role, team, readTextFile, type) {
 export async function catalog(h, cwd, exec) {
   return callRuntime(h, cwd, exec, ['skills']);
 }
+// The skills a launch sends. Before agents existed the editor kept the list when "Automatic" was
+// chosen and the launch ignored it, so a profile without an agent field sends only a "pick" list.
+const chosenSkills = p => p.mode === 'none' || (p.agent === undefined && p.mode !== 'pick') ? [] : p.skills;
 // Never weaken a profile silently: a setting the agent cannot enforce is an error.
 export function validateProfile(p, role, team, agent = 'omp') {
   const id = p.agent || agent, a = agentOf(id);
@@ -36,7 +39,8 @@ export function validateProfile(p, role, team, agent = 'omp') {
   if (!p.tools.length || bad) throw new Error('Select at least one tool available to this role.');
   if (!['auto','none','pick'].includes(p.mode) || (role === 'opinion' && p.mode !== 'none')) throw new Error('Invalid skill setting for this role.');
   if (!a.skills.includes(p.mode)) throw new Error(`${a.title} cannot load only selected skills. Use discovery or switch skills off.`);
-  if ((p.mode === 'pick' && !p.skills.length) || (p.mode !== 'none' && p.skills.length && !p.tools.includes('read'))) throw new Error('Select at least one skill and allow the read tool.');
+  const skills = chosenSkills(p);
+  if ((p.mode === 'pick' && !skills.length) || (skills.length && !p.tools.includes('read'))) throw new Error('Select at least one skill and allow the read tool.');
 }
 // For OMP the adapter adds the roster lines, so the final prompt is unchanged.
 export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = [],parallel,job,session} = {}) {
@@ -54,7 +58,7 @@ export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = 
   return {session, agent:choice.agent, model:choice.model, effort:choice.effort || '', cwd, role,
     system:(manage ? teamGuide(members) : '') + duty + 'Role instructions:\n' + profile.system + '\n' + boundary + ' Preserve others’ changes, respect approvals, and do not share secrets. Reply in the user’s language.',
     tools, approval:profile.approval, mcp:a.mcp.includes(mcp) ? mcp : 'off',
-    skills:{mode:profile.mode, ids:profile.mode === 'none' ? [] : profile.skills}, context:role !== 'opinion', job:job || null,
+    skills:{mode:profile.mode, ids:chosenSkills(profile)}, context:role !== 'opinion', job:job || null,
     team:manage ? {id:teamId, members:Object.fromEntries(peers.map(m=>[m.key,m.title]))} : null};
 }
 export async function agentCommand(h, cwd, role, profile, exec, opts) {

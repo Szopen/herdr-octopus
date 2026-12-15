@@ -229,6 +229,25 @@ test('agentCommand prepares the session on the target, including selected skills
   await assert.rejects(agentCommand(h,project,author.id,{...p,skills:['./.claude/skills/gone']},exec,{type:author,session:id}),/Skill not found: \.\/\.claude\/skills\/gone\./);
 });
 
+test('a profile saved before agents existed sends its skills only when it selected them', async () => {
+  // The released editor kept the list when "Automatic" was chosen after picking skills, and its launch ignored it.
+  const legacy = {system:roles.plan.system,first:'',model:'',effort:'',approval:'write',tools:[...roles.plan.tools],mode:'auto',skills:['./.claude/skills/gone']};
+  validateProfile({...legacy,tools:['grep','glob']},'plan',false);
+  assert.deepEqual(buildSpec(hosts[2],dir,'plan',legacy,{job:id,session:id}).skills,{mode:'auto',ids:[]});
+  const project=join(dir,'legacy skills'), skill=join(project,'.claude/skills/demo');
+  await mkdir(skill,{recursive:true});
+  await writeFile(join(skill,'SKILL.md'),'---\nname: demo\ndescription: Demo skill.\n---\nSay hello.');
+  for (const skills of [legacy.skills,['./.claude/skills/demo']]) {
+    const {argv}=await agentCommand(hosts[0],project,'plan',{...legacy,skills},exec,{job:id,session:id});
+    assert.deepEqual([argv[0],argv.includes('--skill'),argv.includes('--no-skills')],['omp',false,false]);
+  }
+  // "Selected only" always sent its list, and a profile saved with an agent field means what it shows.
+  assert.throws(()=>validateProfile({...legacy,mode:'pick',tools:['grep']},'plan',false),/allow the read tool/);
+  await assert.rejects(agentCommand(hosts[2],dir,'plan',{...legacy,mode:'pick'},exec,{job:id,session:id}),/Skill not found: \.\/\.claude\/skills\/gone\./);
+  assert.throws(()=>validateProfile({...legacy,agent:'',tools:['grep']},'plan',false),/allow the read tool/);
+  assert.deepEqual(buildSpec(hosts[2],dir,'plan',{...legacy,agent:''},{job:id,session:id}).skills,{mode:'auto',ids:legacy.skills});
+});
+
 test('convert eight steps to a single-host team without broadcasting the goal or changing the flow', async () => {
   const types = [story,author];
   const roles = ['manager','reviewer',story.id,'test','designer',author.id,'plan','developer'];

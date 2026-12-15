@@ -78,11 +78,12 @@ if (isScript()) {
   const [agent, job] = process.argv.slice(2);
   const reports = join(dirname(filename), 'reports');
   try {
-    if (!Object.hasOwn(finalText, agent)) throw new Error(`Unknown agent: ${agent}`);
-    if (!validJob(job)) throw new Error('Invalid job ID.');
+    // Read the payload first, so the agent never writes into a closed pipe.
     let input = '';
     process.stdin.setEncoding('utf8');
     for await (const chunk of process.stdin) input += chunk;
+    if (!Object.hasOwn(finalText, agent)) throw new Error(`Unknown agent: ${agent}`);
+    if (!validJob(job)) throw new Error('Invalid job ID.');
     const payload = JSON.parse(input);
     save(reports, job, extract(agent, payload), { provisional: isProvisional(agent, payload) });
   } catch (error) {

@@ -69,6 +69,8 @@ const author = roleDraft({id:'r1234567890',title:'  World   Writer ',brief:'Own 
 const paths = hosts.map(()=>dir);
 const read = path => readFile(path,'utf8');
 const id = '123456789abcdef12345';
+// What main.js's uid() gives each openTeam call: the per-launch part of a team member's session.
+const launch = '19b2c3d4e5f6a7b8c9';
 
 test('one machine can run a four-step recipe without any remote config', async () => {
   const local = await import(new URL('flow.js',await fixture(1)));
@@ -204,11 +206,11 @@ test('manager sees only active peers and initial tasks require approval before s
   const members=roster(['manager',story.id,author.id],[story,author]);
   const manager = await baseProfile(hosts[0],'manager',true,read);
   manager.first='Check the team status.';
-  const args=await teamArgs(0,dir,id,members[0],manager,exec,null,members);
+  const args=await teamArgs(0,dir,id,members[0],manager,exec,null,members,launch);
   const prompt = args[args.indexOf('--append-system-prompt')+1];
   assert.deepEqual(JSON.parse(prompt.match(/^OCTOPUS_MEMBERS=(.*)$/m)[1]),{storyteller:'Storyteller',[author.id]:'World Writer'});
   assert.ok(args[args.indexOf('--tools')+1].split(',').includes('team'));
-  const solo = await teamArgs(0,dir,id,members[0],manager,exec,null,[members[0]]);
+  const solo = await teamArgs(0,dir,id,members[0],manager,exec,null,[members[0]],launch);
   assert.ok(!solo[solo.indexOf('--tools')+1].split(',').includes('team'));
   const result=await openTeam(0,paths,[],id,exec,read,{manager},null,members,initial=>{
     assert.deepEqual(initial.map(m=>m.role),['manager']); return false;
@@ -302,7 +304,7 @@ test('convert eight steps to a single-host team without broadcasting the goal or
   assert.deepEqual(profiles[story.id],{...steps[2].profile,system:steps[2].profile.system+'\nProject responsibility: Own storyteller'});
   const members=roster(ids,types);
   const goal='Give the parallel work to the appropriate people.';
-  const commands=await Promise.all(members.map(m=>teamArgs(2,dir,id,m,profiles[m.role],exec,null,members,goal)));
+  const commands=await Promise.all(members.map(m=>teamArgs(2,dir,id,m,profiles[m.role],exec,null,members,launch,goal)));
   for (const [i,cmd] of commands.entries()) {
     assert.equal(cmd[cmd.indexOf('--on')+1],'build');
     assert.equal(cmd.at(-1).includes(goal),i===0);
@@ -525,17 +527,44 @@ test('a mixed team runs an OMP manager and a Claude Code developer side by side'
   const manager = await baseProfile(hosts[0],'manager',true,read);
   const developer = {...await baseProfile(hosts[0],'developer',true,read),agent:'claude',model:'sonnet'};
   const goal = 'Add a settings page.';
-  const [lead,dev] = await Promise.all([teamArgs(0,dir,id,members[0],manager,exec,null,members,goal),teamArgs(0,dir,id,members[1],developer,exec,null,members,goal)]);
-  assert.deepEqual([labels(lead)['octopus.agent'],labels(lead)['octopus.session'],labels(lead)['octopus.dispatch']],['omp','s'+id+'0','on']);
-  assert.deepEqual([labels(dev)['octopus.agent'],labels(dev)['octopus.session'],labels(dev)['octopus.role']],['claude','s'+id+'1','developer']);
+  const [lead,dev] = await Promise.all([teamArgs(0,dir,id,members[0],manager,exec,null,members,launch,goal),teamArgs(0,dir,id,members[1],developer,exec,null,members,launch,goal)]);
+  assert.deepEqual([labels(lead)['octopus.agent'],labels(lead)['octopus.session'],labels(lead)['octopus.dispatch']],['omp','s'+id+'0'+launch,'on']);
+  assert.deepEqual([labels(dev)['octopus.agent'],labels(dev)['octopus.session'],labels(dev)['octopus.role']],['claude','s'+id+'1'+launch,'developer']);
   assert.match(lead[lead.indexOf('--append-system-prompt')+1],/^OCTOPUS_TEAM=123456789abcdef12345\nOCTOPUS_MEMBERS=\{"developer":"Developer"\}\nThis is a live team/);
   assert.equal(lead.at(-1),'Team goal:\n'+goal);
   // No first message: nothing follows the command, not even the -- separator.
   assert.equal(dev[dev.indexOf('--')+1],'claude');
   assert.equal(dev.slice(dev.indexOf('--')+1).indexOf('--'),-1);
-  const session = join(runtime,'sessions','s'+id+'1');
+  const session = join(runtime,'sessions','s'+id+'1'+launch);
   assert.match(await read(join(session,'role.md')),/^Role instructions:\nImplement only the requested change/);
   assert.ok(JSON.parse(await read(join(session,'mcp.json'))).mcpServers.octopus);
+});
+
+// Stands in for hc: records each run and reports a live terminal. agent.mjs calls go to the target.
+const recordHc = (through = exec) => {
+  const runs = [], prepares = [];
+  const fake = async (bin, argv, options = {}) => {
+    if (bin === 'hc' && argv[0] === 'run') { runs.push(argv); return {code:0,stdout:JSON.stringify({state:'live',address:'t'+runs.length}),stderr:''}; }
+    if (argv.includes('prepare')) prepares.push(JSON.parse(argv.at(-1)).role);
+    return through(bin, argv, options);
+  };
+  return {runs, prepares, fake};
+};
+
+test('a relaunched team member gets its own session and leaves the old one in place', async () => {
+  const members = roster(['manager','developer'],[]), layout = JSON.stringify(members.map(m=>[m.key,m.title]));
+  const developer = {...await baseProfile(hosts[0],'developer',true,read),agent:'claude',model:'sonnet'};
+  const old = labels(await teamArgs(0,dir,id,members[1],developer,exec,null,members,'19b0000000000000a1'))['octopus.session'];
+  // The manager is open; a stale snapshot shows no developer, so openTeam starts one again.
+  const live = [{address:'t0',state:'live',cwd:dir,labels:{'octopus.team':id,'octopus.role':'manager','octopus.roster':layout,'octopus.dispatch':'on'}}];
+  const {runs,fake} = recordHc();
+  await openTeam(0,paths,live,'19b0000000000000b2',fake,read,{developer:{...developer,agent:'omp',model:'local/chat'}},null,members,()=>true);
+  const next = labels(runs[0])['octopus.session'];
+  assert.deepEqual([old,next],['s'+id+'1'+'19b0000000000000a1','s'+id+'1'+'19b0000000000000b2']);
+  for (const session of [old,next]) assert.match(session,/^[a-z0-9]{8,40}$/);
+  // The first developer's files are still there for its terminal, if it is in fact alive.
+  assert.ok(JSON.parse(await read(join(runtime,'sessions',old,'mcp.json'))).mcpServers.octopus);
+  assert.match(await read(join(runtime,'sessions',old,'role.md')),/^Role instructions:/);
 });
 
 test('preflight checks each step’s agent, version and model on its machine', async () => {

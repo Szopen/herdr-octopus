@@ -34,9 +34,12 @@ export async function projectTeam(host, steps, types, readTextFile) {
 }
 
 const signature = members => JSON.stringify(members.map(m => [m.key,m.title]));
-export async function teamArgs(host, cwd, id, member, profile, exec, project, members, goal = '') {
-  const h = hosts[host], index = members.indexOf(member);
-  const command = await agentCommand(h,cwd,member.role,profile,exec,{teamId:id,project,type:member.type,members,session:'s' + id + index});
+// launch: differs on every openTeam call. prepare replaces the folder of a session ID it is given again,
+// and a member whose terminal looked closed may still be using its files.
+export async function teamArgs(host, cwd, id, member, profile, exec, project, members, launch, goal = '') {
+  const h = hosts[host], index = members.indexOf(member), prefix = 's' + id + index;
+  const session = prefix + launch.slice(prefix.length - 40);
+  const command = await agentCommand(h,cwd,member.role,profile,exec,{teamId:id,project,type:member.type,members,session});
   const task = [profile.first && 'Initial task:\n'+profile.first, member.role==='manager' && goal && 'Team goal:\n'+goal].filter(Boolean);
   return ['run','--bg','--json','--no-parent','--cwd',cwd, ...(h.on ? ['--on',h.on] : []), '--name',member.key + '-' + id,
     '--label', 'herdr.space=sp' + id, '--label', 'herdr.tab=t' + id + index,
@@ -84,7 +87,7 @@ export async function openTeam(host, paths, live, newId, exec, readTextFile, pro
     if ((goal || profiles.manager?.first) && manager>=0) missing.push(...missing.splice(manager,1));
     const commands = await Promise.all(missing.map(async m => {
       const profile = profiles[m.role] || await baseProfile(h,m.role,true,readTextFile,m.type);
-      return teamArgs(host,cwd,id,m,profile,exec,project,members,goal);
+      return teamArgs(host,cwd,id,m,profile,exec,project,members,newId,goal);
     }));
     for (const cmd of commands) {
       const result = await exec(hosts[0].hc,cmd,{timeout:30000});

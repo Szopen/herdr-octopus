@@ -8,8 +8,9 @@ import { roleName } from './roster.js';
 import { membersFor, RoleEditor, teams, types } from './role-editor.js';
 import { agentCommand, baseProfile, canEdit, projectKey } from './profiles.js';
 import { ProfileEditor } from './profile-editor.js';
-import { ModelPicker } from './model-picker.js';
-import { defaultModel, modelArgs, modelTitle, ompCommand, selection } from './models.js';
+import { choiceTitle, ModelPicker } from './model-picker.js';
+import { defaultModel, plainCommand, selection } from './models.js';
+import { agentTitle } from './agents.js';
 import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
 import { ready as syncReady, syncCommand, syncSummary } from './sync.js';
 
@@ -18,7 +19,8 @@ const saved = () => shared('octopus.recipes') || [];
 const history = () => shared('octopus.history') || [];
 const teamProfiles = () => shared('octopus.profiles') || {};
 const projectModels = () => shared('octopus.models') || {};
-const projectModel = (host,path) => projectModels()[projectKey(host,path)] || defaultModel(hosts[host]);
+// Stored as { agent, model, effort }. selection() gives an entry saved before agents existed its agent.
+const projectModel = (host,path) => selection(hosts[host],null,projectModels()[projectKey(host,path)] || null);
 const flowDefaults = paths => paths.map((path,i)=>projectModel(i,path));
 const liveFor = job => terminals().find(t => t.state === 'live' && (t.labels?.['octopus.job'] === job.id || t.name === 'oct-' + job.id));
 const status = { working: 'Working', idle: 'Idle', blocked: 'Needs input', done: 'Done', error: 'Error' };
@@ -45,7 +47,7 @@ export default class Workshop extends View {
       this.load(this.host === 'all' ? recipes[1] : {name:'Project team', team:true, steps:teamSteps()});
       if (!checking()) {
         setShared('octopus.fromFleet', false);
-        if (pending.omp) this.editModel(cx,this.host,true);
+        if (pending.launch) this.editModel(cx,this.host,true,pending.launch);
       }
     } else {
       const dir = this.dirs[this.host].value().replaceAll('\\','/');
@@ -124,20 +126,22 @@ export default class Workshop extends View {
       this.closeProfile();this.message=message;
     });
   }
-  editModel(cx,host,standalone=false) {
+  // agent: open the picker on this agent, as Fleet's launch buttons do. It then waits for a model.
+  editModel(cx,host,standalone=false,agent='') {
     if (this.busy) return;
     const h=hosts[host], path=this.dirs[host].value().trim();
     if (!path) { this.message=`Choose a project folder on ${h.title}.`; return; }
-    const key=projectKey(host,path);
-    this.picker=new ModelPicker(h,path,projectModels()[key] || null,defaultModel(h),'Machine default');
+    const stored=projectModels()[projectKey(host,path)];
+    this.picker=new ModelPicker(h,path,stored ? selection(h,null,stored) : null,defaultModel(h),'Machine default');
     this.modelHost=host; this.standalone=standalone; this.message='';
-    this.picker.load(cx);
+    if (agent && agent!==this.picker.current().agent) this.picker.pick(agent,cx);
+    else this.picker.load(cx);
   }
   saveModel() {
     try {
       const m=this.picker, choice=m.validate();
       if (this.standalone) {
-        const argv=ompCommand(m.h,modelArgs(m.current()));
+        const argv=plainCommand(m.h,m.current());
         const folder=m.cwd, machine=m.h.on || '';
         closeOverlay(props().overlay);
         run('space.new',{name:folder.split(/[\\/]/).pop(),machine,folder,argv});
@@ -147,18 +151,18 @@ export default class Workshop extends View {
       if (choice) all[key]=choice; else delete all[key];
       setShared('octopus.models',all);
       this.closeProfile();
-      this.message='Project model saved for new teams and flows. Running agents are unchanged.';
+      this.message='Project agent and model saved for new teams and flows. Running agents are unchanged.';
     } catch(err) { this.message=err.message; }
   }
   modelPanel() {
-    const t=theme(), m=this.picker;
+    const t=theme(), m=this.picker, launch='Launch '+agentTitle(m.current().agent);
     return v_flex().size_full().gap(11)
-      .child(row().child(slot(text(this.standalone?'Launch OMP':'Project model',t.foreground,16).font_semibold()))
+      .child(row().child(slot(text(this.standalone?launch:'Project agent and model',t.foreground,16).font_semibold()))
         .child(text(m.cwd.split(/[\\/]/).pop(),t.muted).tooltip(m.cwd)))
       .child(div().flex_1().min_h(0).child(m.render()))
-      .child(text(this.standalone?'Only applies to the new terminal.':'Applies to new teams and flows unless an agent has a model override.',t.muted,11.5))
+      .child(text(this.standalone?'Only applies to the new terminal.':'Applies to new teams and flows unless a role’s profile chooses its own.',t.muted,11.5))
       .child(row().child(slot(div())).child(button('back-model','Cancel',()=>this.closeProfile()))
-        .child(button('apply-model',this.standalone?'Launch OMP':'Save project model',()=>this.saveModel(),true)));
+        .child(button('apply-model',this.standalone?launch:'Save for this project',()=>this.saveModel(),true)));
   }
   editProfile(cx, entry, team) {
     const {role,type}=entry, line=team?null:entry;
@@ -283,22 +287,24 @@ export default class Workshop extends View {
       // Freeze inherited choices for the run; still re-check availability before each stage.
       const defaults = flow.defaults || flowDefaults(flow.paths);
       await preflight(previous ? group : flow.steps, flow.paths, exec, defaults);
-      const args = await Promise.all(jobs.map(async job => {
+      // Each flow step is its own session, named after its job.
+      const launches = await Promise.all(jobs.map(async job => {
         const s = job.step, h = hosts[s.host];
         const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
-        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,{project:defaults[s.host],type:s.type,parallel:group.length>1});
-        return launchArgs(job, flow, handoff, command);
+        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,
+          {project:defaults[s.host],type:s.type,parallel:group.length>1,job:job.id,session:job.id});
+        return { argv: launchArgs(job, flow, handoff, command), agent: command.agent };
       }));
       const next = { ...flow, defaults, rounds: [...flow.rounds, jobs] };
       this.saveRun(next); this.showRun(next);
       this.message = 'Opening terminals. You can also track them in Fleet.';
       await Promise.all(jobs.map(async (job, i) => {
         try {
-          const result = await exec(hosts[0].hc, args[i], { timeout: 95000 });
+          const result = await exec(hosts[0].hc, launches[i].argv, { timeout: 95000 });
           if (result.code) throw new Error(result.stderr || 'Launch failed');
           const t = JSON.parse(result.stdout);
           job.address = t.address;
-          if (t.state !== 'live') job.error = 'OMP failed to start. Check the terminal.';
+          if (t.state !== 'live') job.error = `${agentTitle(launches[i].agent)} failed to start. Check the terminal.`;
         } catch (e) { job.error = String(e).slice(0, 250); }
         this.saveRun(next);
       }));
@@ -371,7 +377,7 @@ export default class Workshop extends View {
         .child(row().child(slot(text(m.title,lead?t.accent:t.foreground,13).font_semibold()))
           .when(Boolean(p?.mcp ?? hosts[this.host].mcp),el=>el.child(text('MCP',t.accent,11)))
           .child(text(lead?'Dispatch':canEdit({...m,profile:p})?'Can edit':'File reads',lead?t.accent:t.muted,11)))
-        .child(row().child(slot(text(modelTitle(choice),p?.model?t.accent:t.muted,11.5))).child(text('Edit  ›',t.muted,11)));
+        .child(row().child(slot(text(choiceTitle(choice),p?.model?t.accent:t.muted,11.5))).child(text('Edit  ›',t.muted,11)));
     });
     const rows=[];
     for (let i=0;i<cards.length;i+=2) rows.push(row().flex_none().child(cards[i]).child(cards[i+1] || slot(div())));
@@ -416,7 +422,7 @@ export default class Workshop extends View {
         if (this.host !== 'all' && this.host !== i) return null;
         const ready = machines().some(m => m.name === h.on && m.layout === 'ready');
         return row().flex_shrink_0().child(div().size(7).rounded(4).bg(ready ? t.done : t.blocked)).child(div().w(82).child(text(h.title,t.foreground).tooltip(h.title)))
-          .child(slot(field(this.dirs[i],28))).child(button('model'+i,'Model · '+modelTitle(projectModel(i,this.dirs[i].value()),true)+'  ›',cx=>this.editModel(cx,i),false,'Choose the default model for new agents on this project'))
+          .child(slot(field(this.dirs[i],28))).child(button('model'+i,choiceTitle(projectModel(i,this.dirs[i].value()),true)+'  ›',cx=>this.editModel(cx,i),false,'Choose the agent and model that new team members and flow steps use in this project'))
           .when(!h.on,el=>el.child(button('browse','Browse',cx=>this.work(cx,async()=>{
             const selected=await pickFolder({prompt:'Select project folder'});
             if (selected) this.dirs[i].set_value(selected);
@@ -440,7 +446,7 @@ export default class Workshop extends View {
           .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
           .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
           .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
-          .child(button('agent'+i,modelTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${choice.model} · Edit this step’s model, instructions, skills and tools`).w(116).text_color(s.profile?.model?t.accent:t.foreground))
+          .child(button('agent'+i,choiceTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${choice.model} · Edit this step’s model, instructions, skills and tools`).w(150).overflow_hidden().text_color(s.profile?.model?t.accent:t.foreground))
           .child(slot(field(s.note))).child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
           .child(button('rm'+i,'×', () => { if (this.lines.length > 1) this.lines.splice(i,1)[0].note.release(); },false,'Remove step'));
       })))
@@ -457,7 +463,7 @@ export default class Workshop extends View {
       .child(v_flex().id('jobs').max_h(176).min_h(40).overflow_y_scrollbar().gap(4).children(flow.rounds.flatMap((round, k) => round.map(j => {
         const term = liveFor(j), h = hosts[j.step.host], state = term?.status;
         return row().flex_shrink_0().p(6).rounded(6).bg(t.surface).child(text(`${k+1}  /  ${h.title}  ·  ${roleName(j.step)}`, t.foreground))
-          .when(Boolean(flow.defaults),el=>el.child(text(modelTitle(selection(h,j.step.profile,flow.defaults[j.step.host]),true),t.accent,11)))
+          .when(Boolean(flow.defaults),el=>el.child(text(choiceTitle(selection(h,j.step.profile,flow.defaults[j.step.host]),true),t.accent,11)))
           .child(slot(text(j.error || j.step.note, j.error ? t.blocked : t.muted, 11.5).tooltip(j.error || j.step.note)))
           .child(text(status[state] || (term ? 'Starting' : j.address || 'Waiting'), t[state] || t.muted))
           .when(Boolean(term), e => e.child(button('view'+j.id,'Open', () => {

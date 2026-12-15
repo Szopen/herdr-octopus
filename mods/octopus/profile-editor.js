@@ -30,7 +30,7 @@ export class ProfileEditor {
   }
   openModel(cx) {
     this.page=3; this.error='';
-    if (!this.model.list.length) this.model.load(cx);
+    if (!this.model.catalog && !this.model.loading) this.model.load(cx);
   }
   scan(cx) {
     if (this.loading || this.role==='opinion') return;
@@ -43,10 +43,10 @@ export class ProfileEditor {
   }
   apply() {
     try {
-      if (this.page===3 || this.model.list.length) this.model.validate();
+      if (this.page===3 || this.model.catalog) this.model.validate();
       const p={...this.p,system:this.system.value().trim(),first:this.first.value().trim(),
-        model:this.model.choice?.model || '',effort:this.model.choice?.effort || ''};
-      validateProfile(p,this.role,this.team);
+        agent:this.model.choice?.agent || '',model:this.model.choice?.model || '',effort:this.model.choice?.effort || ''};
+      validateProfile(p,this.role,this.team,this.model.current().agent);
       if (p.mode==='pick' && this.list && p.skills.some(id=>!this.list.some(s=>s.id===id))) throw new Error('Some selected skills are missing. Clear the selection and choose again.');
       this.save(p);
     } catch (e) { this.error=e.message; }

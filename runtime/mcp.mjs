@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { coordinator } from './dispatch.mjs';
@@ -59,6 +58,8 @@ function gitTool(cwd, runGit) {
 
 const success = (id, result) => ({ jsonrpc: '2.0', id, result });
 const failure = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+// Echo the client's version only when this server speaks it.
+const versions = ['2024-11-05', '2025-03-26', '2025-06-18'];
 
 export function createServer({ cwd, git, team, hc, runGit }) {
   const tools = new Map();
@@ -72,7 +73,7 @@ export function createServer({ cwd, git, team, hc, runGit }) {
     if (id === undefined || (typeof method === 'string' && method.startsWith('notifications/'))) return null;
     if (typeof method !== 'string') return failure(id, -32600, 'Invalid request');
     if (method === 'initialize') {
-      const protocolVersion = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18';
+      const protocolVersion = versions.includes(params?.protocolVersion) ? params.protocolVersion : '2025-06-18';
       return success(id, { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'octopus', version: '1' } });
     }
     if (method === 'ping') return success(id, {});
@@ -136,9 +137,14 @@ function serve(argv) {
     hc = async (...args) => (await call(executable, args, { windowsHide: true, timeout: 70000, maxBuffer: 2097152 })).stdout;
   }
   const server = createServer({ cwd, git, team, hc, runGit: guardedGit });
+  // A client that closed a pipe can read no answer: stop without an error.
+  const stop = () => process.exit(0);
+  process.stdout.on('error', stop);
+  process.stdin.on('error', stop);
   // stdout carries protocol messages only; diagnostics go to stderr.
   const send = message => process.stdout.write(JSON.stringify(message) + '\n');
-  createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
+  function receive(line) {
+    // JSON allows a trailing \r, so CRLF line ends need nothing more.
     if (!line.trim()) return;
     let message;
     try {
@@ -149,7 +155,23 @@ function serve(argv) {
     }
     // Answer each request when it is ready, so a long team wait never delays a ping.
     server.handle(message).then(reply => reply && send(reply), error => console.error(error));
+  }
+  // Messages end at \n only. readline also ends a line at U+2028 and U+2029,
+  // which JSON.stringify leaves raw inside strings.
+  const parts = [];
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => {
+    let start = 0;
+    for (let end = chunk.indexOf('\n'); end >= 0; end = chunk.indexOf('\n', start)) {
+      parts.push(chunk.slice(start, end));
+      receive(parts.join(''));
+      parts.length = 0;
+      start = end + 1;
+    }
+    if (start < chunk.length) parts.push(chunk.slice(start));
   });
+  // Pending requests still answer; the process ends when the last one has.
+  process.stdin.on('end', () => receive(parts.splice(0).join('')));
 }
 
 // Compare real paths: Node resolves symbolic links in import.meta.url but not in argv.

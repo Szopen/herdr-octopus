@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { agentIds, agents, compareVersions, parseVersion, validEffort, validModel } from './runtime/agents/meta.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs'];
@@ -60,7 +61,7 @@ export function parseArgs(args) {
       options[flag.slice(2)] = true;
       continue;
     }
-    if (!['--remote', '--model', '--effort', '--root', '--project', '--omp', '--hc', '--node', '--templates', '--mutagen'].includes(flag)) {
+    if (!['--remote', '--model', '--effort', '--root', '--project', '--agent', ...agentIds.map(id => `--${id}`), '--hc', '--node', '--templates', '--mutagen'].includes(flag)) {
       throw new Error(`Unknown option ${flag}. See --help.`);
     }
     const value = args[++i];
@@ -77,6 +78,7 @@ export function parseArgs(args) {
     } else {
       const name = flag.slice(2);
       if (host[name] !== undefined) throw new Error(`${flag} is set twice for ${host.on ?? 'this computer'}.`);
+      if (name === 'agent' && !agentIds.includes(value)) throw new Error(`Unknown agent ${value}. Choose one of: ${agentIds.join(', ')}.`);
       host[name] = value;
     }
   }
@@ -94,7 +96,7 @@ function absolute(value, home, platform, label) {
   return normalized === flavor.parse(normalized).root ? portable : portable.replace(/\/$/, '');
 }
 
-function executable(name, override, home) {
+function executable(name, override, home, optional = false) {
   const candidates = override ? [absolute(override, home, process.platform, `--${name}`)] :
     (process.env.PATH ?? '').split(path.delimiter).flatMap(dir => path.isAbsolute(dir) ?
       (process.platform === 'win32' ? ['.exe', '.com'] : ['']).map(ext => path.join(dir, name + ext)) : []);
@@ -107,6 +109,7 @@ function executable(name, override, home) {
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
     }
   }
+  if (optional && !override) return null;
   throw new Error(`Can't find an executable ${name}. Put it on PATH or supply --${name} with its absolute path.`);
 }
 
@@ -124,12 +127,21 @@ function remoteExec(hc, on, argv, label, input) {
     { label: `${on}: ${label}`, input });
 }
 
+// Everything that reaches outside this process. Tests pass fakes in its place.
+const system = { executable, invoke, remoteExec, warn: message => console.warn(message) };
+
+// Runs a program on the host: here in its home folder, or through hc exec with the host's launch PATH.
+function runOn(host, localHC, sys, bin, args, label) {
+  return host.on ? sys.remoteExec(localHC, host.on, ['/usr/bin/env', `PATH=${host.path}`, bin, ...args], label) :
+    sys.invoke(bin, args, { label, cwd: host.home });
+}
+
 // Use a clean /bin/sh only to find the tools, not to interpolate user arguments.
 const remoteProbe = `set -eu
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:\${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
 find_tool() {
   case "$2" in
-    '') tool=$(command -v "$1") || { printf 'Tool not found: %s (set --%s)\\n' "$1" "$1" >&2; exit 1; } ;;
+    '') tool=$(command -v "$1") || { [ "\${3-}" = optional ] && return; printf 'Tool not found: %s (set --%s)\\n' "$1" "$1" >&2; exit 1; } ;;
     '~/'*) tool="$HOME/\${2#??}" ;;
     /*) tool="$2" ;;
     *) printf 'Use an absolute path for --%s\\n' "$1" >&2; exit 1 ;;
@@ -139,46 +151,82 @@ find_tool() {
 }
 node=$(find_tool node "$1")
 export PATH="\${node%/*}:$PATH"
-omp=$(find_tool omp "$2")
+omp=$(find_tool omp "$2" optional)
 hc=$(find_tool hc "$3")
-exec "$node" -e 'console.log(JSON.stringify({ home: require("node:os").homedir(), platform: process.platform, version: process.versions.node, path: process.env.PATH, xdg: process.env.XDG_CONFIG_HOME, node: process.argv[1], omp: process.argv[2], hc: process.argv[3] }))' "$node" "$omp" "$hc"
+claude=$(find_tool claude "$4" optional)
+exec "$node" -e 'console.log(JSON.stringify({ home: require("node:os").homedir(), platform: process.platform, version: process.versions.node, path: process.env.PATH, xdg: process.env.XDG_CONFIG_HOME, node: process.argv[1], omp: process.argv[2], hc: process.argv[3], claude: process.argv[4] }))' "$node" "$omp" "$hc" "$claude"
 `;
 
-function localInfo(opts) {
+export function localInfo(opts, sys = system) {
   const platform = process.platform;
   const home = absolute(homedir(), '', platform, 'Home');
-  const node = executable('node', opts.node ?? process.execPath, home);
+  const node = sys.executable('node', opts.node ?? process.execPath, home);
   if (opts.node) {
-    const version = invoke(node, ['--version'], { label: 'Node.js version' }).trim();
+    const version = sys.invoke(node, ['--version'], { label: 'Node.js version' }).trim();
     if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 22)) throw new Error('Local Node.js 22 or newer is required.');
   }
-  return { home, platform, node, omp: executable('omp', opts.omp, home), hc: executable('hc', opts.hc, home),
+  // Agents are optional here; settings() stops when a host has none.
+  const found = Object.fromEntries(agentIds.map(id => [id, sys.executable(agents[id].bin, opts[id], home, true)]));
+  return { home, platform, node, ...found, hc: sys.executable('hc', opts.hc, home),
     appdata: process.env.APPDATA, xdg: process.env.XDG_CONFIG_HOME };
 }
 
-function remoteInfo(localHC, opts) {
-  const info = JSON.parse(remoteExec(localHC, opts.on, ['/bin/sh', '-c', remoteProbe, 'octopus',
-    opts.node ?? '', opts.omp ?? '', opts.hc ?? ''], 'Discovering Node.js, OMP and Herdr Core'));
+export function remoteInfo(localHC, opts, sys = system) {
+  const info = JSON.parse(sys.remoteExec(localHC, opts.on, ['/bin/sh', '-c', remoteProbe, 'octopus',
+    opts.node ?? '', opts.omp ?? '', opts.hc ?? '', opts.claude ?? ''], 'Discovering Node.js, Herdr Core and agents'));
   if (!['darwin', 'linux'].includes(info.platform)) throw new Error(`${opts.on}: only macOS and Linux remotes are supported.`);
   if (Number(info.version.split('.')[0]) < 18) throw new Error(`${opts.on}: Node.js 18 or newer is required.`);
   return info;
 }
 
-export function settings(opts, info) {
+// localHC reaches a remote host through hc exec. Versions and the model are read on the host itself.
+export function settings(opts, info, localHC = info.hc, sys = system) {
   const { platform } = info;
+  const title = opts.on ?? 'Local';
   const home = absolute(info.home, '', platform, 'Home');
   const file = (value, label) => absolute(value, home, platform, label);
   const node = file(info.node, 'Node.js');
-  const omp = file(info.omp, 'OMP');
   const hc = file(info.hc, 'Herdr Core');
+  const bins = Object.fromEntries(agentIds.filter(id => info[id]).map(id => [id, file(info[id], agents[id].title)]));
+  if (opts.agent && !bins[opts.agent]) {
+    throw new Error(`${title}: ${agents[opts.agent].title} is not installed. Install it or pass --${opts.agent} with its absolute path.`);
+  }
   const config = platform === 'win32' ? (info.appdata || `${home}/AppData/Roaming`) :
     (path.posix.isAbsolute(info.xdg ?? '') ? info.xdg : `${home}/.config`);
   const templates = file(opts.templates ?? `${config}/herdr-core/templates`, '--templates');
   const root = file(opts.root ?? home, '--root');
-  const launchPath = opts.on ? [...new Set([node, omp, hc].map(p => path.posix.dirname(p))
+  const launchPath = opts.on ? [...new Set([node, ...Object.values(bins), hc].map(p => path.posix.dirname(p))
     .concat(info.path.split(':').filter(p => p.startsWith('/'))))].join(':') : '';
-  return { title: opts.on ?? 'Local', on: opts.on, home, omp, hc, node, templates, root, path: launchPath,
-    model: '', effort: '', platform };
+  const installed = {};
+  for (const [id, bin] of Object.entries(bins)) {
+    // The user asked for an agent by naming it with --agent or giving its path; that one must work.
+    const asked = id === opts.agent || opts[id] !== undefined;
+    const version = agentVersion({ title, on: opts.on, home, path: launchPath }, id, bin, asked, localHC, sys);
+    if (version) installed[id] = { bin, version };
+  }
+  const found = Object.keys(installed);
+  if (!found.length) {
+    throw new Error(`${title}: no supported agent found. Install ${agentIds.map(id => agents[id].title).join(' or ')}, or pass ${agentIds.map(id => `--${id}`).join(' or ')}.`);
+  }
+  const agent = opts.agent ?? (installed.omp ? 'omp' : found[0]);
+  const host = { title, on: opts.on, home, ...(installed.omp && { omp: installed.omp.bin }), hc, node, templates, root, path: launchPath,
+    agent, agents: installed, model: '', effort: '', platform };
+  selectModel(opts, host, localHC, sys);
+  return host;
+}
+
+// The version, or null for an agent that was only found on PATH and is outdated or unreadable: it is left out with a warning.
+function agentVersion(host, id, bin, asked, localHC, sys) {
+  const { title, min } = agents[id];
+  let output = '';
+  try { output = runOn(host, localHC, sys, bin, ['--version'], `Reading the ${title} version`); }
+  catch (error) { if (asked) throw error; }
+  const version = parseVersion(output);
+  if (version && compareVersions(version, min) >= 0) return version;
+  if (asked) throw new Error(version ? `${host.title}: ${title} ${version} is older than ${min}.` : `${host.title}: cannot read the ${title} version.`);
+  sys.warn(version ? `${host.title}: ${title} ${version} is older than ${min} and will not be offered. Update it and run the installer again.` :
+    `${host.title}: cannot read the ${title} version; it will not be offered.`);
+  return null;
 }
 
 function projectEntries(opts, host, index) {
@@ -193,10 +241,9 @@ function projectEntries(opts, host, index) {
   });
 }
 
-function selectModel(opts, host, localHC) {
-  const omp = (args, label) => JSON.parse(host.on ?
-    remoteExec(localHC, host.on, ['/usr/bin/env', `PATH=${host.path}`, host.omp, ...args], label) :
-    invoke(host.omp, args, { label, cwd: host.home }));
+function selectModel(opts, host, localHC, sys) {
+  if (host.agent === 'claude') return selectClaudeModel(opts, host);
+  const omp = (args, label) => JSON.parse(runOn(host, localHC, sys, host.omp, args, label));
   const config = key => omp(['config', 'get', key, '--json'], `Reading OMP ${key}`).value;
   const catalog = omp(['models', '--json', '--no-extensions'], 'Listing OMP models');
   const models = new Map(catalog.models.filter(m => m.kind === 'chat' && m.selector === `${m.provider}/${m.id}`)
@@ -231,6 +278,19 @@ function selectModel(opts, host, localHC) {
   }
   host.model = model;
   host.effort = effort ?? '';
+}
+
+// Claude Code has no model catalog, so the model must be given and can only be checked for shape.
+function selectClaudeModel(opts, host) {
+  const { model } = opts;
+  const effort = opts.effort === 'none' ? '' : opts.effort ?? '';
+  if (!model) throw new Error(`${host.title}: specify --model for Claude Code, for example --model sonnet.`);
+  if (!validModel('claude', model)) throw new Error(`${host.title}: --model ${model} is not a Claude Code model. Use an alias such as sonnet or a full model ID.`);
+  if (!validEffort('claude', effort)) {
+    throw new Error(`${host.title}: Claude Code does not support --effort ${effort}. Available levels: ${['none', ...agents.claude.efforts].join(', ')}`);
+  }
+  host.model = model;
+  host.effort = effort;
 }
 
 const json = value => `${JSON.stringify(value, null, 2)}\n`;
@@ -426,11 +486,10 @@ function main(args) {
   const options = parseArgs(args);
   const [local, ...remotes] = options.hosts;
   const info = localInfo(local);
-  const hosts = [settings(local, info), ...remotes.map(opts => settings(opts, remoteInfo(info.hc, opts)))];
+  const hosts = [settings(local, info), ...remotes.map(opts => settings(opts, remoteInfo(info.hc, opts), info.hc))];
   if (options.mcp) for (const host of hosts) host.mcp = true;
   if (options.mutagen) hosts[0].mutagen = executable('mutagen', options.mutagen, info.home);
   const projects = options.hosts.flatMap((opts, i) => projectEntries(opts, hosts[i], i));
-  hosts.forEach((host, i) => selectModel(options.hosts[i], host, info.hc));
   const appHome = absolute(process.env.HERDR_APP_HOME || `${info.home}/.config/herdr-app`, info.home, info.platform, 'HERDR_APP_HOME');
   const localPlan = makePlan(hosts[0], { hosts, projects }, appHome, options);
   const remotePlans = hosts.slice(1).map((host, i) => makePlan(host, {

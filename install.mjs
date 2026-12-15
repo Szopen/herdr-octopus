@@ -150,9 +150,17 @@ function runOn(host, localHC, sys, bin, args, label) {
 // Use a clean /bin/sh only to find the tools, not to interpolate user arguments.
 const remoteProbe = `set -eu
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:\${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin"
+# The first regular executable file on PATH. dash's command -v also reports files that cannot run.
+on_path() {
+  IFS=:; set -f
+  for dir in $PATH; do
+    case "$dir" in /*) [ -f "$dir/$1" ] && [ -x "$dir/$1" ] && { printf '%s\\n' "$dir/$1"; return; } ;; esac
+  done
+  return 1
+}
 find_tool() {
   case "$2" in
-    '') tool=$(command -v "$1") || { [ "\${3-}" = optional ] && return; printf 'Tool not found: %s (set --%s)\\n' "$1" "$1" >&2; exit 1; } ;;
+    '') tool=$(on_path "$1") || { [ "\${3-}" = optional ] && return; printf 'Tool not found: %s (set --%s)\\n' "$1" "$1" >&2; exit 1; } ;;
     '~/'*) tool="$HOME/\${2#??}" ;;
     /*) tool="$2" ;;
     *) printf 'Use an absolute path for --%s\\n' "$1" >&2; exit 1 ;;

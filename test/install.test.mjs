@@ -83,26 +83,91 @@ test('this computer needs Node.js and Herdr Core, while each agent is optional',
   }
 });
 
-// Runs the remote probe on this computer in place of hc exec. The probe only looks for files and runs Node.js.
-function probeHere(localHC, on, argv) {
-  const result = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: { HOME: folder(), PATH: '/usr/bin:/bin' } });
-  if (result.status !== 0) throw new Error(`${on}: ${result.stderr.trim()}`);
-  return result.stdout;
+// A test folder for the remote probe, with spaces in the home folder. Its node prints what the probe's Node.js
+// program reports, which keeps these tests fast; the end-to-end tests below run the probe with Node.js itself.
+// It sits in its own folder because that folder joins the probe's PATH.
+function probeHost() {
+  const dir = folder();
+  const home = path.join(dir, 'home dir');
+  const node = path.join(dir, 'node', 'node');
+  fs.mkdirSync(path.dirname(node));
+  fs.writeFileSync(node, `#!/bin/sh
+shift 2
+printf '{"home":"%s","platform":"linux","version":"22.0.0","path":"%s","node":"%s","omp":"%s","hc":"%s","claude":"%s"}\\n' "$HOME" "$PATH" "$1" "$2" "$3" "$4"
+`, { mode: 0o755 });
+  const bin = name => {
+    const file = path.join(home, name);
+    fs.mkdirSync(file, { recursive: true });
+    return file;
+  };
+  return { dir, home, node, local: bin('.local/bin'), opt: bin('opt'), system: bin('system'), tools: bin('my tools') };
 }
 
-test('the remote probe treats each agent as optional but checks an override', { skip: process.platform === 'win32' }, () => {
-  const dir = folder();
-  const found = tools(dir, 'hc', 'claude');
-  const opts = { on: 'studio', projects: [], node: process.execPath, hc: found.hc, claude: found.claude };
-  const info = remoteInfo('/usr/bin/hc', opts, { remoteExec: probeHere });
-  assert.equal(info.node, process.execPath);
-  assert.equal(info.hc, found.hc);
-  assert.equal(info.claude, found.claude);
-  assert.equal(typeof info.omp, 'string'); // Empty unless this computer has OMP in a standard folder.
-  const missing = path.join(dir, 'missing');
-  assert.throws(() => remoteInfo('/usr/bin/hc', { ...opts, omp: missing }, { remoteExec: probeHere }),
-    { message: `studio: Not executable: ${missing}` });
-});
+// Runs the remote probe here under the given shell, in place of hc exec. The probe also searches fixed folders
+// such as /opt/homebrew/bin; they are pointed into the test folder, so this computer's tools cannot change the result.
+function probe(shell, host, PATH, opts = {}) {
+  const fixed = { '/opt/homebrew/bin:/usr/local/bin:': `${host.opt}:`, '/usr/bin:/bin:/usr/sbin:/sbin"': `${host.system}"` };
+  const remoteExec = (localHC, on, argv) => {
+    assert.deepEqual(argv.slice(0, 2), ['/bin/sh', '-c']);
+    let script = argv[2];
+    for (const [text, dirs] of Object.entries(fixed)) {
+      assert.equal(script.split(text).length, 2, `The probe searches ${text} once.`);
+      script = script.replace(text, () => dirs);
+    }
+    const result = spawnSync(shell, ['-c', script, ...argv.slice(3)], { encoding: 'utf8', env: { HOME: host.home, PATH } });
+    if (result.status !== 0) throw new Error(`${on}: ${result.stderr.trim()}`);
+    return result.stdout;
+  };
+  return remoteInfo('/usr/bin/hc', { on: 'studio', projects: [], node: host.node, ...opts }, { remoteExec });
+}
+
+// dash is /bin/sh on Debian and Ubuntu.
+for (const shell of ['/bin/sh', '/bin/dash'].filter(file => fs.existsSync(file))) {
+  test(`the remote probe under ${shell} finds each agent and treats it as optional`, { skip: process.platform === 'win32' }, () => {
+    const host = probeHost();
+    const { omp } = tools(host.local, 'omp');
+    const { claude } = tools(host.opt, 'claude');
+    const { hc } = tools(host.tools, 'hc');
+    const both = probe(shell, host, host.tools);
+    assert.deepEqual([both.node, both.hc, both.omp, both.claude, both.home], [host.node, hc, omp, claude, host.home]);
+    assert.ok(both.path.startsWith(`${path.dirname(host.node)}:${host.home}/.bun/bin:${host.local}:${host.opt}:${host.tools}:`), both.path);
+    const agentsFound = () => {
+      const found = probe(shell, host, host.tools);
+      return [found.omp, found.claude];
+    };
+    fs.rmSync(claude);
+    assert.deepEqual(agentsFound(), [omp, '']);
+    fs.rmSync(omp);
+    assert.deepEqual(agentsFound(), ['', '']);
+    fs.rmSync(hc);
+    assert.throws(() => probe(shell, host, host.tools), { message: 'studio: Tool not found: hc (set --hc)' });
+  });
+
+  test(`the remote probe under ${shell} checks overrides, also with spaces in the path`, { skip: process.platform === 'win32' }, () => {
+    const host = probeHost();
+    const { hc, 'claude code': spaced } = tools(host.tools, 'hc', 'claude code');
+    const missing = path.join(host.dir, 'missing');
+    assert.throws(() => probe(shell, host, host.tools, { omp: missing }), { message: `studio: Not executable: ${missing}` });
+    assert.throws(() => probe(shell, host, host.tools, { claude: 'claude' }), { message: 'studio: Use an absolute path for --claude' });
+    const found = probe(shell, host, '/nowhere', { hc, claude: spaced, omp: '~/my tools/hc' });
+    assert.deepEqual([found.hc, found.claude, found.omp], [hc, spaced, hc]);
+  });
+
+  test(`the remote probe under ${shell} skips a file named like an agent that cannot run`, { skip: process.platform === 'win32' }, () => {
+    const host = probeHost();
+    const { hc } = tools(host.tools, 'hc');
+    const plain = path.join(host.dir, 'plain');
+    fs.mkdirSync(path.join(plain, 'omp'), { recursive: true });
+    fs.writeFileSync(path.join(plain, 'claude'), '#!/bin/sh\n', { mode: 0o644 });
+    const found = () => {
+      const info = probe(shell, host, `${plain}:${host.tools}`);
+      return [info.hc, info.omp, info.claude];
+    };
+    assert.deepEqual(found(), [hc, '', '']);
+    const later = tools(host.tools, 'claude', 'omp');
+    assert.deepEqual(found(), [hc, later.omp, later.claude]);
+  });
+}
 
 const bins = { node: '/usr/bin/node', hc: '/usr/bin/hc', omp: '/opt/bin/omp', claude: '/opt/bin/claude' };
 // What discovery reports for a host. Pass the agents it found.

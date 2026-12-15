@@ -50,7 +50,7 @@ appended. The installer backs up replaced files it owns and refuses unrelated
 file collisions. It never launches agents or starts sync.
 `;
 
-function parseArgs(args) {
+export function parseArgs(args) {
   const local = { on: null, projects: [] };
   const options = { hosts: [local], keys: false, automations: false };
   let host = local;
@@ -164,7 +164,7 @@ function remoteInfo(localHC, opts) {
   return info;
 }
 
-function settings(opts, info) {
+export function settings(opts, info) {
   const { platform } = info;
   const home = absolute(info.home, '', platform, 'Home');
   const file = (value, label) => absolute(value, home, platform, label);
@@ -242,7 +242,7 @@ function repoFile(name) {
 const runtime = host => `${host.home}/.herdr/octopus`;
 const templateArg = text => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
 
-function template(role, host) {
+export function template(role, host) {
   const text = repoFile(`templates/octopus-${role}.md`);
   const marker = /^command: omp --no-extensions -e "\{\{BRIDGE\}\}"(?= )/m;
   if (!marker.test(text)) throw new Error(`Invalid command in templates/octopus-${role}.md.`);
@@ -252,7 +252,7 @@ function template(role, host) {
   return text.replace(marker, () => `command: ${args} --no-extensions -e ${templateArg(`${runtime(host)}/bridge.ts`)}${mcp} --model ${templateArg(host.model)}${effort}`);
 }
 
-function makePlan(host, data, appHome, options) {
+export function makePlan(host, data, appHome, options) {
   const dir = runtime(host);
   const directories = [dir, ...subdirs.map(d => `${dir}/${d}`)];
   const files = [];
@@ -291,7 +291,7 @@ function makePlan(host, data, appHome, options) {
 }
 
 // This function also runs under Node on registered remotes. Keep it self-contained.
-function applyPlan(plan, dry, fs, path) {
+export function applyPlan(plan, dry, fs, path) {
   const manifest = path.join(plan.dir, '.install-manifest.json');
   const warnings = [];
   const changes = [];
@@ -453,8 +453,13 @@ function main(args) {
   console.log(`Installed Octopus on this computer${remotes.length ? ` and ${remotes.length} remote(s)` : ''}. Open Octopus from the Herdr command palette.`);
 }
 
-try { main(process.argv.slice(2)); }
-catch (error) {
-  console.error(`Octopus install: ${error.message}`);
-  process.exitCode = 1;
+// Run only as a script, so tests can import the functions. Node resolves the entry file's links, so compare real paths.
+let entry = '';
+try { entry = fs.realpathSync(process.argv[1]); } catch { /* Imported, or run with node -e. */ }
+if (entry === fileURLToPath(import.meta.url)) {
+  try { main(process.argv.slice(2)); }
+  catch (error) {
+    console.error(`Octopus install: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

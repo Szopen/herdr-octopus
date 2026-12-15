@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { coordinator } from '../runtime/dispatch.mjs';
 import { bindRoleTools } from '../runtime/access.mjs';
 import { main as runtimeMain } from '../runtime/agent.mjs';
+import { save } from '../runtime/report.mjs';
 
 // Each install generates this module. Do not depend on a developer's Herdr home.
 const dir = await mkdtemp(join(tmpdir(), 'octopus tests '));
@@ -733,14 +734,13 @@ test('a stale or empty report cannot be handed off to the next stage',async()=>{
   assert.equal(await collect([job],read),'Local / Storyteller\nA new story.');
 });
 
-test('a provisional report is not handed off: the agent is still working in the background',async()=>{
+test('an interim report is collected and marked; collecting again after the work has finished gives the final text',async()=>{
   const reports=join(dir,'.herdr/octopus/reports');
-  await mkdir(reports,{recursive:true});
   const job={id:'b1234567',step:{...step(1,'reviewer')}};
-  // Claude Code paused while background work runs; a later hook call replaces this file.
-  await writeFile(join(reports,job.id+'.json'),JSON.stringify({job:job.id,text:'Waiting for the test run.',provisional:true}));
-  await assert.rejects(collect([job],read),{message:'studio / Reviewer: still working in the background. Collect again when it has finished.'});
-  await writeFile(join(reports,job.id+'.json'),JSON.stringify({job:job.id,text:'No regressions.'}));
+  // Claude Code stopped while a background shell, such as a development server, kept running.
+  save(reports,job.id,'The server runs on port 3000.',{provisional:true});
+  assert.equal(await collect([job],read),'studio / Reviewer (interim: background work was still running)\nThe server runs on port 3000.');
+  save(reports,job.id,'No regressions.');
   assert.equal(await collect([job],read),'studio / Reviewer\nNo regressions.');
 });
 

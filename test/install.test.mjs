@@ -184,7 +184,7 @@ function machine({ omp = '19.6.1', claude = '2.1.325' } = {}) {
     return text;
   };
   const replies = {
-    '--version': bin => (bin.endsWith('/omp') ? version('OMP', omp, `omp/${omp}`) : version('Claude Code', claude, `${claude} (Claude Code)`)),
+    '--version': bin => (/\/omp(?:\.exe)?$/.test(bin) ? version('OMP', omp, `omp/${omp}`) : version('Claude Code', claude, `${claude} (Claude Code)`)),
     'config get modelRoles --json': () => JSON.stringify({ value: { default: 'lab/fast' } }),
     'config get defaultThinkingLevel --json': () => JSON.stringify({ value: 'high' }),
     'models --json --no-extensions': () => JSON.stringify({ models: [
@@ -343,6 +343,60 @@ test('on Windows a .cmd or .bat wrapper gets a message that a native .exe is req
   assert.throws(() => executable('hc', undefined, home, false, windows('C:\\tools')),
     { message: "Can't find an executable hc. Put it on PATH or supply --hc with its absolute path." });
   assert.equal(warnings.length, 1);
+});
+
+// Discovery on a faked Windows computer with these files, then the host's settings. Node.js runs this test, so its
+// own path is no Windows path: discovery gets a native node.exe in its place. localInfo() reads the home folder and
+// platform from this process, so settings() is given Windows ones.
+function windowsHost(args, present, sys = machine()) {
+  const files = {
+    accessSync(file) { if (!present.includes(file)) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' }); },
+    statSync: () => ({ isFile: () => true }),
+  };
+  const PATH = [...new Set(present.map(file => path.win32.dirname(file)))].join(';');
+  sys.executable = (name, override, home, optional, env) => (name === 'node' ? 'C:/node/node.exe' :
+    executable(name, override, 'C:/Users/ada', optional, { platform: 'win32', PATH, files, warn: sys.warn, ...env }));
+  const opts = parseArgs(args).hosts[0];
+  const found = localInfo(opts, sys);
+  return settings(opts, { ...found, home: 'C:/Users/ada', platform: 'win32' }, found.hc, sys);
+}
+const native = name => `a native ${name}.exe is required, not a .cmd or .bat wrapper.`;
+
+test('on Windows a .cmd wrapper stops the install when the default rule would have chosen that agent', () => {
+  const hc = 'C:\\bin\\hc.exe';
+  const sys = machine();
+  assert.throws(() => windowsHost(['--model', 'sonnet'], ['C:\\npm\\omp.cmd', 'C:\\bin\\claude.exe', hc], sys),
+    { message: `Local: Can't use C:/npm/omp.cmd: ${native('omp')} Install the native omp.exe, or pass --agent claude to make Claude Code the default agent.` });
+  assert.deepEqual(sys.warnings, []);
+  // Without another usable agent there is nothing to switch to.
+  const old = machine({ claude: '2.0.76' });
+  assert.throws(() => windowsHost(['--model', 'sonnet'], ['C:\\npm\\omp.cmd', 'C:\\bin\\claude.exe', hc], old),
+    { message: `Local: Can't use C:/npm/omp.cmd: ${native('omp')} Install the native omp.exe and run the installer again.` });
+  assert.deepEqual(old.warnings, []);
+  const wrappers = machine();
+  assert.throws(() => windowsHost([], ['C:\\npm\\omp.cmd', 'C:\\npm\\claude.cmd', hc], wrappers),
+    { message: `Local: Can't use C:/npm/omp.cmd: ${native('omp')} Install the native omp.exe and run the installer again.` });
+  assert.deepEqual(wrappers.warnings, [`Skipping C:/npm/claude.cmd: ${native('claude')} Put claude.exe on PATH or pass --claude with its absolute path.`]);
+  assert.throws(() => windowsHost(['--model', 'sonnet'], ['C:\\npm\\claude.cmd', hc]),
+    { message: `Local: Can't use C:/npm/claude.cmd: ${native('claude')} Install the native claude.exe and run the installer again.` });
+});
+
+test('on Windows a .cmd wrapper of an agent that is not the default only warns', () => {
+  const hc = 'C:\\bin\\hc.exe';
+  const skipped = name => `Skipping C:/npm/${name}.cmd: ${native(name)} Put ${name}.exe on PATH or pass --${name} with its absolute path.`;
+  const ompWrapper = machine();
+  const claude = windowsHost(['--agent', 'claude', '--model', 'sonnet'], ['C:\\npm\\omp.cmd', 'C:\\bin\\claude.exe', hc], ompWrapper);
+  assert.deepEqual([claude.agent, claude.agents], ['claude', { claude: { bin: 'C:/bin/claude.exe', version: '2.1.325' } }]);
+  assert.deepEqual(ompWrapper.warnings, [skipped('omp')]);
+  const claudeWrapper = machine();
+  const omp = windowsHost([], ['C:\\bin\\omp.exe', 'C:\\npm\\claude.cmd', hc], claudeWrapper);
+  assert.deepEqual([omp.agent, omp.agents], ['omp', { omp: { bin: 'C:/bin/omp.exe', version: '19.6.1' } }]);
+  assert.deepEqual(claudeWrapper.warnings, [skipped('claude')]);
+  // With --agent the wrapper is not the default rule's choice: the agent is missing, as before.
+  const asked = machine();
+  assert.throws(() => windowsHost(['--agent', 'omp'], ['C:\\npm\\omp.cmd', 'C:\\bin\\claude.exe', hc], asked),
+    { message: 'Local: OMP is not installed. Install it or pass --omp with its absolute path.' });
+  assert.deepEqual(asked.warnings, [skipped('omp')]);
 });
 
 test('a host entry records each installed agent and the default agent’s model', () => {

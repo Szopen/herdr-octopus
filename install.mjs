@@ -108,8 +108,11 @@ function absolute(value, home, platform, label) {
   return normalized === flavor.parse(normalized).root ? portable : portable.replace(/\/$/, '');
 }
 
-// The tool's absolute path, or null for an optional tool that is not installed. Windows runs .cmd and .bat files
-// only through cmd.exe, which Octopus does not use, so a wrapper gets its own message. Tests pass the environment.
+// Windows runs .cmd and .bat files only through cmd.exe, which Octopus does not use, so a wrapper gets its own message.
+const nativeOnly = name => `a native ${name}.exe is required, not a .cmd or .bat wrapper.`;
+
+// The tool's absolute path, or null for an optional tool that is not installed. An optional tool found only as a
+// wrapper is skipped with a warning, and warn also receives the wrapper's path. Tests pass the environment.
 export function executable(name, override, home, optional = false,
   { platform = process.platform, PATH = process.env.PATH ?? '', files = fs, warn = system.warn } = {}) {
   const windows = platform === 'win32';
@@ -123,7 +126,7 @@ export function executable(name, override, home, optional = false,
       return false;
     }
   };
-  const wrapper = `a native ${name}.exe is required, not a .cmd or .bat wrapper.`;
+  const wrapper = nativeOnly(name);
   if (override) {
     const file = absolute(override, home, platform, `--${name}`);
     if (windows && /\.(?:cmd|bat)$/i.test(file)) throw new Error(`Can't use --${name} ${file}: ${wrapper} Pass the absolute path of ${name}.exe.`);
@@ -138,7 +141,7 @@ export function executable(name, override, home, optional = false,
       const file = absolute(script, home, platform, name);
       const next = `Put ${name}.exe on PATH or ${optional ? 'pass' : 'supply'} --${name} with its absolute path.`;
       if (!optional) throw new Error(`Can't use ${file}: ${wrapper} ${next}`);
-      warn(`Skipping ${file}: ${wrapper} ${next}`);
+      warn(`Skipping ${file}: ${wrapper} ${next}`, file);
       return null;
     }
     if (optional) return null;
@@ -206,9 +209,12 @@ export function localInfo(opts, sys = system) {
     const version = sys.invoke(node, ['--version'], { label: 'Node.js version' }).trim();
     if (!(Number(version.match(/^v(\d+)\./)?.[1]) >= 22)) throw new Error('Local Node.js 22 or newer is required.');
   }
-  // Agents are optional here; settings() stops when a host has none.
-  const found = Object.fromEntries(agentIds.map(id => [id, sys.executable(agents[id].bin, opts[id], home, true)]));
-  return { home, platform, node, ...found, hc: sys.executable('hc', opts.hc, home),
+  // Agents are optional here; settings() stops when a host has none. An agent found only as a Windows wrapper is kept
+  // with its warning, because settings() stops instead when the default rule would have chosen that agent.
+  const wrappers = {};
+  const found = Object.fromEntries(agentIds.map(id => [id, sys.executable(agents[id].bin, opts[id], home, true,
+    { warn: (warning, file) => { wrappers[id] = { file, warning }; } })]));
+  return { home, platform, node, ...found, wrappers, hc: sys.executable('hc', opts.hc, home),
     appdata: process.env.APPDATA, xdg: process.env.XDG_CONFIG_HOME };
 }
 
@@ -229,18 +235,22 @@ export function settings(opts, info, localHC = info.hc, sys = system) {
   const node = file(info.node, 'Node.js');
   const hc = file(info.hc, 'Herdr Core');
   const bins = Object.fromEntries(agentIds.filter(id => info[id]).map(id => [id, file(info[id], agents[id].title)]));
+  // Agents this computer has only as a Windows .cmd or .bat wrapper. Remotes run macOS or Linux and have none.
+  const wrappers = info.wrappers ?? {};
+  const found = agentIds.filter(id => bins[id] || wrappers[id]);
+  const flag = opts.on ? `--remote ${opts.on} --agent` : '--agent';
+  // The --agent value, otherwise OMP when found, otherwise the only agent found. Neither versions nor wrappers change this choice.
+  const agent = opts.agent ?? (found.includes('omp') ? 'omp' : found.length === 1 ? found[0] : null);
+  // A wrapper is left out with a warning, unless the default rule chose its agent: then the install stops below.
+  for (const [id, { warning }] of Object.entries(wrappers)) if (opts.agent || id !== agent) sys.warn(warning);
   if (opts.agent && !bins[opts.agent]) {
     throw new Error(`${title}: ${agents[opts.agent].title} is not installed. Install it or pass --${opts.agent} with its absolute path.`);
   }
-  const found = Object.keys(bins);
   if (!found.length) {
     throw new Error(`${title}: no supported agent found. Install ${agentIds.map(id => agents[id].title).join(' or ')}, or pass ${agentIds.map(id => `--${id}`).join(' or ')}.`);
   }
-  const flag = opts.on ? `--remote ${opts.on} --agent` : '--agent';
-  // The --agent value, otherwise OMP when found, otherwise the only agent found. Versions do not change this choice.
-  const agent = opts.agent ?? (bins.omp ? 'omp' : found.length === 1 ? found[0] : null);
   if (!agent) {
-    throw new Error(`${title}: found ${found.map(id => `${agents[id].title} at ${bins[id]}`).join(', ')}. Pass ${flag} with one of ${found.join(', ')} to choose the default agent.`);
+    throw new Error(`${title}: found ${found.map(id => `${agents[id].title} at ${bins[id] ?? wrappers[id].file}`).join(', ')}. Pass ${flag} with one of ${found.join(', ')} to choose the default agent.`);
   }
   const config = platform === 'win32' ? (info.appdata || `${home}/AppData/Roaming`) :
     (path.posix.isAbsolute(info.xdg ?? '') ? info.xdg : `${home}/.config`);
@@ -261,12 +271,15 @@ export function settings(opts, info, localHC = info.hc, sys = system) {
     if (result.version) installed[id] = { bin, version: result.version };
     else skipped[id] = result;
   }
-  // An outdated default must not hand the host to another agent: that would change hosts.json and every template.
-  if (skipped[agent]) {
+  // An outdated default, or one found only as a wrapper, must not hand the host to another agent: that would change
+  // hosts.json and every template.
+  if (skipped[agent] || wrappers[agent]) {
     const others = Object.keys(installed);
     const next = others.length ? `, or pass ${others.map(id => `${flag} ${id}`).join(' or ')} to make ${others.map(id => agents[id].title).join(' or ')} the default agent` :
       ' and run the installer again';
-    throw new Error(`${title}: ${skipped[agent].problem}. Update ${agents[agent].title}${next}.`);
+    const { bin } = agents[agent];
+    throw new Error(skipped[agent] ? `${title}: ${skipped[agent].problem}. Update ${agents[agent].title}${next}.` :
+      `${title}: Can't use ${wrappers[agent].file}: ${nativeOnly(bin)} Install the native ${bin}.exe${next}.`);
   }
   for (const { problem, old } of Object.values(skipped)) {
     sys.warn(old ? `${title}: ${problem} and will not be offered. Update it and run the installer again.` : `${title}: ${problem}; it will not be offered.`);

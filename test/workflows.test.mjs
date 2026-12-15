@@ -49,7 +49,7 @@ async function fixture(count) {
   return pathToFileURL(mod+'/');
 }
 const mod = await fixture(3);
-const { hosts, recipes, step, route, validate, launchArgs, folder, collect } = await import(new URL('flow.js',mod));
+const { hosts, recipes, step, route, validate, preflight, launchArgs, folder, collect } = await import(new URL('flow.js',mod));
 const { stages } = await import(new URL('stages.js',mod));
 await cp(new URL('../mods/octopus-overview/graph.js',import.meta.url),new URL('graph.js',mod));
 const { snapshot } = await import(new URL('graph.js',mod));
@@ -417,6 +417,79 @@ test('agent.mjs and plain sessions run with the target machine’s paths', () =>
   assert.deepEqual(plainCommand(hosts[1],{agent:'claude',model:'opus',effort:''}),['/usr/bin/env','PATH=/usr/bin:/bin','claude','--model','opus']);
   assert.throws(()=>plainCommand(hosts[0],{agent:'claude',model:'',effort:''}),/Select a model before starting an agent\./);
   assert.throws(()=>plainCommand({...hosts[0],agents:{omp:hosts[0].agents.omp}},{agent:'claude',model:'opus',effort:''}),/Claude Code is not installed on Local\./);
+});
+
+// The values of the --label options in an hc run argument list.
+const labels = args => Object.fromEntries(args.flatMap((a,i)=>args[i-1]==='--label' ? [[a.slice(0,a.indexOf('=')),a.slice(a.indexOf('=')+1)]] : []));
+
+test('a Claude Code flow step runs claude with the prompt after -- and is labelled with its agent and session', async () => {
+  const profile = {...customProfile(author),agent:'claude',model:'sonnet',effort:'high',first:'Use short lines.'};
+  const job = {id,step:{...step(0,author.id),type:author,profile}};
+  const command = await agentCommand(hosts[0],dir,author.id,profile,exec,{type:author,job:id,session:id});
+  const args = launchArgs(job,{id,paths,task:'Write a greeting.'},'',command);
+  const argv = args.slice(args.indexOf('--')+1);
+  assert.deepEqual([argv[0],argv.at(-2)],['claude','--']);
+  assert.match(argv.at(-1),/^OCTOPUS:123456789abcdef12345\n\nInitial message: Use short lines\.\n\nTask: Write a greeting\./);
+  assert.deepEqual(labels(args),{'herdr.space':'sp'+id,'herdr.tab':'t'+id,'octopus.job':id,'octopus.agent':'claude','octopus.session':id,where:'World Writer / Local'});
+});
+
+test('a mixed team runs an OMP manager and a Claude Code developer side by side', async () => {
+  const members = roster(['manager','developer'],[]);
+  const manager = await baseProfile(hosts[0],'manager',true,read);
+  const developer = {...await baseProfile(hosts[0],'developer',true,read),agent:'claude',model:'sonnet'};
+  const goal = 'Add a settings page.';
+  const [lead,dev] = await Promise.all([teamArgs(0,dir,id,members[0],manager,exec,null,members,goal),teamArgs(0,dir,id,members[1],developer,exec,null,members,goal)]);
+  assert.deepEqual([labels(lead)['octopus.agent'],labels(lead)['octopus.session'],labels(lead)['octopus.dispatch']],['omp','s'+id+'0','on']);
+  assert.deepEqual([labels(dev)['octopus.agent'],labels(dev)['octopus.session'],labels(dev)['octopus.role']],['claude','s'+id+'1','developer']);
+  assert.match(lead[lead.indexOf('--append-system-prompt')+1],/^OCTOPUS_TEAM=123456789abcdef12345\nOCTOPUS_MEMBERS=\{"developer":"Developer"\}\nThis is a live team/);
+  assert.equal(lead.at(-1),'Team goal:\n'+goal);
+  // No first message: nothing follows the command, not even the -- separator.
+  assert.equal(dev[dev.indexOf('--')+1],'claude');
+  assert.equal(dev.slice(dev.indexOf('--')+1).indexOf('--'),-1);
+  const session = join(runtime,'sessions','s'+id+'1');
+  assert.match(await read(join(session,'role.md')),/^Role instructions:\nImplement only the requested change/);
+  assert.ok(JSON.parse(await read(join(session,'mcp.json'))).mcpServers.octopus);
+});
+
+test('preflight checks each step’s agent, version and model on its machine', async () => {
+  const reviewer = await baseProfile(hosts[1],'reviewer',false,read), planner = await baseProfile(hosts[1],'plan',false,read);
+  const claude = {...step(1,'reviewer'),profile:{...reviewer,agent:'claude',model:'claude-fable-5-2',effort:'high'}};
+  const omp = {...step(1,'plan','',true),profile:{...planner,model:'lab/deep',effort:'low'}};
+  assert.deepEqual(await preflight([claude,omp,step(2,'test')],paths,exec),['studio · claude-fable-5-2, Lab Deep','build · Lab Deep']);
+  await assert.rejects(preflight([{...omp,profile:{...omp.profile,effort:'max'}}],paths,exec),/studio · .+: studio · Lab Deep does not support max reasoning\./);
+  const installed = hosts[1].agents;
+  try {
+    hosts[1].agents = {omp:installed.omp};
+    await assert.rejects(preflight([claude],paths,exec),/studio · .+: Claude Code is not installed on studio\./);
+    hosts[1].agents = {...installed,claude:{bin:'claude',version:'2.0.9'}};
+    await assert.rejects(preflight([claude],paths,exec),/Claude Code 2\.0\.9 on studio is older than 2\.1\.112\./);
+    hosts[1].agents = {...installed,omp:{bin:'omp',version:'18.9.0'}};
+    await assert.rejects(preflight([omp],paths,exec),/OMP 18\.9\.0 on studio is older than 19\.0\.0\./);
+  } finally { hosts[1].agents = installed; }
+});
+
+test('a step is checked against the agent it will run once the project default is known', async () => {
+  const profile = {...customProfile(author),tools:['read','ast_edit']};
+  const steps = [{...step(0,author.id),type:author,profile}];
+  const claude = [{agent:'claude',model:'claude-fable-5-2',effort:''}];
+  validate(steps);
+  validate(steps,false,[null]);
+  await assert.rejects(preflight(steps,paths,exec,claude),/Claude Code has no ast_edit tool\./);
+  assert.deepEqual(await preflight([{...steps[0],profile:{...profile,tools:['read']}}],paths,exec,claude),['Local · claude-fable-5-2']);
+});
+
+test('runs and profiles saved before agents existed keep their OMP models when the machine default is Claude Code', async () => {
+  const before = {...hosts[0]};
+  try {
+    Object.assign(hosts[0],{agent:'claude',model:'claude-fable-5-2',effort:''});
+    const legacy = {system:roles.plan.system,first:'',model:'lab/deep',effort:'high',approval:'write',tools:[...roles.plan.tools],mode:'auto',skills:[]};
+    const steps = [{...step(0,'plan'),profile:legacy},step(0,'reviewer','',true)];
+    const defaults = [{model:'local/chat',effort:'low'}];
+    assert.deepEqual(await preflight(steps,paths,exec,defaults),['Local · Lab Deep, Local Chat']);
+    const command = await agentCommand(hosts[0],dir,'plan',legacy,exec,{project:defaults[0],job:id,session:id});
+    assert.deepEqual([command.agent,command.argv[0],command.argv[command.argv.indexOf('--model')+1]],['omp','omp','lab/deep']);
+    assert.deepEqual(await preflight([step(0,'reviewer')],paths,exec),['Local · claude-fable-5-2']);
+  } finally { Object.assign(hosts[0],before); }
 });
 
 test('MCP defaults reach every team member; per-profile opt-out and parallel read-only permissions win',async()=>{

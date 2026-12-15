@@ -1,4 +1,5 @@
 import { hosts } from './hosts.js';
+import { agentOf, compareVersions } from './agents.js';
 import { canEdit, validateProfile } from './profiles.js';
 import { listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
@@ -50,7 +51,7 @@ export const recipes = [
     step(third, 'test', 'Prepare a playtest plan that fits the actual project.'),
   ] },
 ];
-export function validate(steps, team = false) {
+export function validate(steps, team = false, defaults = []) {
   if (!steps.length) throw new Error('Add at least one step.');
   for (const group of stages(steps)) {
     if (group.length > 4) throw new Error('Run up to four agents in parallel.');
@@ -58,7 +59,8 @@ export function validate(steps, team = false) {
     for (const s of group) {
       if (!hosts[s.host] || !validRole(s)) throw new Error('Unknown machine or agent type.');
       if (s.note.length > 1600) throw new Error('Keep step instructions under 1,601 characters.');
-      if (s.profile) validateProfile(s.profile,s.role,team);
+      // The project default decides the agent. Until it is known, check the profile's own agent or OMP.
+      if (s.profile) validateProfile(s.profile,s.role,team,defaults[s.host] ? selection(hosts[s.host],s.profile,defaults[s.host]).agent : undefined);
     }
   }
 }
@@ -71,25 +73,23 @@ export function folder(s, paths) {
   return dir;
 }
 export async function preflight(steps, paths, exec, defaults = [], team = false) {
-  validate(steps,team);
+  validate(steps,team,defaults);
   const unique = new Map();
   for (const s of steps) {
     const cwd = folder(s, paths), key = s.host + ':' + cwd;
-    if (!unique.has(key)) unique.set(key, { h: hosts[s.host], cwd, needed: [] });
-    unique.get(key).needed.push(s);
+    if (!unique.has(key)) unique.set(key, { h: hosts[s.host], cwd, choices: [] });
+    unique.get(key).choices.push(selection(hosts[s.host],s.profile,defaults[s.host]));
   }
-  return Promise.all([...unique.values()].map(async ({ h, cwd, needed }) => {
-    const opts = { cwd, on: h.on, timeout: 10000 };
+  return Promise.all([...unique.values()].map(async ({ h, cwd, choices }) => {
     try {
-      const [models, list] = await Promise.all([listModels(h,'omp',cwd,exec),
-        needed.some(s => !s.type) ? exec(h.hc, ['templates', '--json'], opts) : null]);
-      if (list?.code) throw new Error(list.stderr);
-      const ok = list && new Set(JSON.parse(list.stdout).templates.filter(t => !t.error).map(t => t.name));
-      const selected = new Set();
-      for (const s of needed) {
-        if (!s.type && !ok.has('octopus-'+s.role)) throw new Error(`Missing or invalid template: octopus-${s.role}.`);
-        selected.add(requireModel(h,models,selection(h,s.profile,defaults[s.host])).name);
+      const ids = [...new Set(choices.map(c => c.agent))];
+      for (const id of ids) {
+        const a = agentOf(id), found = h.agents?.[id];
+        if (!found?.version) throw new Error(`${a.title} is not installed on ${h.title}.`);
+        if (compareVersions(found.version,a.min) < 0) throw new Error(`${a.title} ${found.version} on ${h.title} is older than ${a.min}.`);
       }
+      const catalogs = Object.fromEntries(await Promise.all(ids.map(async id => [id, await listModels(h,id,cwd,exec)])));
+      const selected = new Set(choices.map(c => requireModel(h,catalogs[c.agent],c).name));
       return `${h.title} · ${[...selected].join(', ')}`;
     } catch (err) { throw new Error(`${h.title} · ${cwd}: ${err.message || err}`); }
   }));
@@ -105,7 +105,8 @@ export function launchArgs(job, flow, handoff, command) {
   if (prompt.length > 22000 || (h.platform === 'win32' && JSON.stringify(argv).length > 31000)) throw new Error('Shorten the handoff or the agent instructions.');
   return ['run', '--bg', '--json', '--no-parent', '--name', 'oct-' + job.id, '--cwd', folder(s, flow.paths),
     ...(h.on ? ['--on', h.on] : []), '--label', 'herdr.space=sp' + flow.id, '--label', 'herdr.tab=t' + job.id,
-    '--label', 'octopus.job=' + job.id, '--label', 'where=' + roleName(s) + ' / ' + h.title, '--', ...argv];
+    '--label', 'octopus.job=' + job.id, '--label', 'octopus.agent=' + command.agent, '--label', 'octopus.session=' + command.session,
+    '--label', 'where=' + roleName(s) + ' / ' + h.title, '--', ...argv];
 }
 export async function collect(jobs, readTextFile) {
   const reports = await Promise.all(jobs.map(async job => {

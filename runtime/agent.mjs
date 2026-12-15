@@ -9,12 +9,21 @@ const filename = fileURLToPath(import.meta.url);
 const execute = (bin, args, { cwd, timeout = 20000 } = {}) => execFileSync(bin, args,
   { cwd, timeout, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
+function readConfig(base) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(base, 'hosts.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export async function main(args, options = {}) {
   const base = options.base ?? path.dirname(filename);
-  const config = options.config ?? JSON.parse(fs.readFileSync(path.join(base, 'hosts.json'), 'utf8'));
+  const config = options.config ?? readConfig(base);
   const run = options.run ?? execute;
   const now = options.now ?? Date.now;
-  const host = config.hosts[0];
+  const host = Array.isArray(config?.hosts) ? config.hosts[0] : null;
+  if (!record(host)) throw new Error('Octopus is not installed on this machine. Run the installer.');
   const [action, value] = args;
   if (action === 'detect' && args.length === 1) return detect(host, run);
   if (action === 'models' && args.length === 2) return models(host, value, run);
@@ -32,7 +41,13 @@ function installed(host, id) {
 
 function detect(host, run) {
   const result = {};
-  for (const [id, { bin }] of Object.entries(host.agents ?? {})) {
+  for (const [id, entry] of Object.entries(host.agents ?? {})) {
+    const bin = entry?.bin;
+    // An agent added by a newer installer is listed, never run.
+    if (!agentIds.includes(id)) {
+      result[id] = { bin, version: null, min: null, ok: false };
+      continue;
+    }
     const { min } = agentOf(id);
     let version = null;
     try {
@@ -53,24 +68,45 @@ const roots = {
   '~': ['.omp/agent/skills', '.agents/skills', '.claude/skills', '.codex/skills'],
 };
 
+const realOrNull = target => {
+  try {
+    return fs.realpathSync.native(target);
+  } catch {
+    return null;
+  }
+};
+
 // Same roots, IDs, depth and de-duplication as the discovery script the mod ran before adapters.
+// A folder that cannot be read is skipped. A project skill must stay inside the project, so a
+// repository cannot point an agent at files elsewhere; home skills may link anywhere, as the
+// skills tool links them.
 function discover(home, cwd) {
   const list = [], seen = new Set();
-  function scan(dir, key, depth) {
-    if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  function scan(dir, key, depth, within) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
       if (entry.name.startsWith('.') || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
       const folder = path.join(dir, entry.name), id = `${key}/${entry.name}`, file = path.join(folder, 'SKILL.md');
-      if (fs.existsSync(file)) {
-        const real = fs.realpathSync(file);
-        if (seen.has(real)) continue;
-        seen.add(real);
-        list.push({ id, name: entry.name, file, dir: folder });
-      } else if (depth && entry.isDirectory()) scan(folder, id, depth - 1);
+      try {
+        if (fs.existsSync(file)) {
+          if (within && ![folder, file].every(target => inside(within, fs.realpathSync.native(target)))) continue;
+          const real = fs.realpathSync(file);
+          if (seen.has(real)) continue;
+          seen.add(real);
+          list.push({ id, name: entry.name, file, dir: folder });
+        } else if (depth && entry.isDirectory()) scan(folder, id, depth - 1, within);
+      } catch { /* Skip an entry that cannot be read. */ }
     }
   }
-  for (const [dir, base] of [[cwd, '.'], [home, '~']]) {
-    for (const rel of roots[base]) scan(path.join(dir, rel), `${base}/${rel}`, 3);
+  const project = realOrNull(cwd);
+  for (const [dir, base, within] of [[cwd, '.', project], [home, '~', null]]) {
+    if (base === '.' && !project) continue;
+    for (const rel of roots[base]) scan(path.join(dir, rel), `${base}/${rel}`, 3, within);
   }
   return list.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -94,7 +130,7 @@ function validTeam(team) {
   if (!record(team) || !text(team.id) || !/^[a-f0-9]{20}$/.test(team.id) || !record(team.members)) return false;
   const members = Object.entries(team.members);
   return members.length > 0 && members.every(([key, title]) =>
-    /^[a-z][a-z0-9]{0,10}$/.test(key) && key !== 'manager' && text(title) && title.trim() !== '');
+    /^[a-z][a-z0-9]{0,10}$/.test(key) && key !== 'manager' && text(title) && title.trim() !== '' && !/[\x00-\x1f\x7f-\x9f]/.test(title));
 }
 
 // A value no agent knows is a bad request; a value another agent supports gets the reason.
@@ -107,7 +143,7 @@ function validate(spec) {
   check(text(spec.effort) && validEffort(spec.agent, spec.effort), 'effort');
   check(text(spec.cwd) && path.isAbsolute(spec.cwd) && !spec.cwd.includes('\0'), 'cwd');
   check(text(spec.role), 'role');
-  check(text(spec.system) && spec.system.length >= 1 && spec.system.length <= 12000, 'system');
+  check(text(spec.system) && spec.system.trim() !== '' && spec.system.length <= 12000 && !spec.system.includes('\0'), 'system');
   const { tools, skills } = spec;
   check(Array.isArray(tools) && tools.length > 0 && new Set(tools).size === tools.length && tools.every(key => toolKeys.has(key)), 'tools');
   const missing = tools.find(key => !entry.tools.includes(key));
@@ -131,12 +167,16 @@ function validate(spec) {
 function resolveSkills(spec, home) {
   if (!spec.skills.ids.length) return [];
   const found = new Map(discover(home, spec.cwd).map(skill => [skill.id, skill]));
+  // An agent that links skills by folder name cannot hold two with one name. macOS and
+  // Windows compare file names without case, so Review and review collide too.
+  const { skillsByName } = agentOf(spec.agent);
   const names = new Set();
   return spec.skills.ids.map(id => {
     const skill = found.get(id);
     if (!skill) throw new Error(`Skill not found: ${id}. Choose it again in the agent’s profile.`);
-    if (names.has(skill.name)) throw new Error(`Two selected skills are both named ${skill.name}.`);
-    names.add(skill.name);
+    const name = skill.name.toLowerCase();
+    if (skillsByName && names.has(name)) throw new Error(`Two selected skills are both named ${skill.name}.`);
+    names.add(name);
     return { name: skill.name, dir: skill.dir, file: skill.file };
   });
 }
@@ -147,12 +187,13 @@ function prepare(spec, { base, host, run, now }) {
   const dirs = resolveSkills(spec, host.home);
   const ctx = { bin, node: host.node, runtime: base, dir: path.join(base, 'sessions', spec.session) };
   const { args, env, files, promptArgs } = adapters[spec.agent].prepare({ ...spec, skills: { mode: spec.skills.mode, dirs } }, ctx);
-  writeSession(ctx.dir, files);
-  prune(path.dirname(ctx.dir), spec.session, host, run, now);
   const vars = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+  // Checked before any file is written, so a refused launch leaves the session folder alone.
   if (vars.length && process.platform === 'win32') {
     throw new Error(`${agentOf(spec.agent).title} needs environment variables, which Herdr cannot pass on Windows.`);
   }
+  writeSession(ctx.dir, files);
+  prune(path.dirname(ctx.dir), spec.session, host, run, now);
   const prefix = [...(host.path ? [`PATH=${host.path}`] : []), ...vars];
   return { argv: prefix.length ? ['/usr/bin/env', ...prefix, bin, ...args] : [bin, ...args], promptArgs, warnings: [] };
 }
@@ -184,14 +225,27 @@ export function writeSession(dir, files) {
 
 const day = 24 * 60 * 60 * 1000;
 
+const unchanged = (before, after) => after !== null && before.dev === after.dev && before.ino === after.ino &&
+  before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
+const lstatOrNull = target => {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return null;
+  }
+};
+
 // hc ls --json prints no labels, so ask about each stale folder by its label.
 function prune(root, current, host, run, now) {
   try {
     for (const name of fs.readdirSync(root)) {
       const dir = path.join(root, name);
-      if (name === current || !/^[a-z0-9]{8,40}$/.test(name) || now() - fs.lstatSync(dir).mtimeMs < day) continue;
+      if (name === current || !/^[a-z0-9]{8,40}$/.test(name)) continue;
+      const before = fs.lstatSync(dir);
+      if (now() - before.mtimeMs < day) continue;
       const { terminals } = JSON.parse(run(host.hc, ['ls', '--json', '--label', `octopus.session=${name}`], { timeout: 10000 }));
-      if (Array.isArray(terminals) && terminals.length === 0) fs.rmSync(dir, { recursive: true, force: true });
+      // A concurrent prepare may have written this session again while hc answered.
+      if (Array.isArray(terminals) && terminals.length === 0 && unchanged(before, lstatOrNull(dir))) fs.rmSync(dir, { recursive: true, force: true });
     }
   } catch { /* Keep every remaining folder when Herdr cannot answer. */ }
 }

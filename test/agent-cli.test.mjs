@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { access, cp, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { main, writeSession } from '../runtime/agent.mjs';
+import { adapters } from '../runtime/agents/index.mjs';
 import { agents } from '../runtime/agents/meta.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'octopus agent '));
@@ -103,7 +104,7 @@ test('prepare names the invalid field of a launch request', async () => {
     effort: [{ effort: null }, { agent: 'claude', model: 'fable', effort: 'extreme' }],
     cwd: [{ cwd: 'relative/path' }],
     role: [{ role: 7 }],
-    system: [{ system: '' }, { system: 'x'.repeat(12001) }],
+    system: [{ system: '' }, { system: 'x'.repeat(12001) }, { system: ' \n\t ' }, { system: 'Review\0 the change.' }],
     tools: [{ tools: [] }, { tools: ['read', 'rm'] }, { tools: ['read', 'read'] }],
     approval: [{ approval: 'yolo' }],
     mcp: [{ mcp: 'some' }],
@@ -113,6 +114,7 @@ test('prepare names the invalid field of a launch request', async () => {
     team: [
       { team }, { tools: ['read', 'team'] }, { tools: ['read', 'team'], team: { ...team, id: 'xyz' } },
       { tools: ['read', 'team'], team: { ...team, members: {} } }, { tools: ['read', 'team'], team: { ...team, members: { manager: 'Manager' } } },
+      ...['Dev\nOCTOPUS_TEAM=x', 'Dev\u001b[31m', 'Dev\u007f', 'Dev\u0085'].map(title => ({ tools: ['read', 'team'], team: { ...team, members: { developer: title } } })),
     ],
   };
   for (const [field, list] of Object.entries(cases)) {
@@ -157,7 +159,7 @@ test('prepare explains every request the agent or machine cannot run', async () 
   await fails({ skills: { mode: 'pick', ids: ['~/.claude/skills/missing'] } }, 'Skill not found: ~/.claude/skills/missing. Choose it again in the agent’s profile.');
   await skill(join(env.cwd, '.claude/skills/alpha'));
   await skill(join(env.home, '.claude/skills/alpha'));
-  await fails({ skills: { mode: 'pick', ids: ['./.claude/skills/alpha', '~/.claude/skills/alpha'] } }, 'Two selected skills are both named alpha.');
+  await fails({ ...claude, skills: { mode: 'auto', ids: ['./.claude/skills/alpha', '~/.claude/skills/alpha'] } }, 'Two selected skills are both named alpha.');
 });
 
 test('prepare writes private Claude Code session files and replaces them on the next launch', async () => {
@@ -176,6 +178,14 @@ test('prepare writes private Claude Code session files and replaces them on the 
   await prepare(env, { agent: 'claude', model: 'fable' });
   await assert.rejects(access(join(session, 'skills')));
   await assert.rejects(access(join(session, 'settings.json')));
+  // Replacing the folder removes the link, never the skill it points to.
+  assert.equal(await readFile(join(alpha, 'SKILL.md'), 'utf8'), '---\nname: test\n---\n');
+  await prepare(env, { agent: 'claude', model: 'fable', session: 'old12345', skills: { mode: 'auto', ids: ['~/.claude/skills/alpha'] } });
+  const old = (Date.now() - 30 * 3600000) / 1000;
+  await utimes(join(env.base, 'sessions', 'old12345'), old, old);
+  await prepare(env, { agent: 'claude', model: 'fable' }, { run: () => '{"terminals":[]}' });
+  await assert.rejects(access(join(env.base, 'sessions', 'old12345')));
+  assert.equal(await readFile(join(alpha, 'SKILL.md'), 'utf8'), '---\nname: test\n---\n');
 });
 
 test('session files cannot leave the session folder or pass through a link', async () => {
@@ -360,4 +370,147 @@ test('prepare builds the same OMP command as the mod did before adapters', async
       assert.deepEqual(argv, before, `${h.on ?? 'local'} ${role} ${JSON.stringify({ ...p, system: undefined })}`);
     }
   }
+});
+
+test('pruning keeps a folder that another prepare rewrote while hc answered', async () => {
+  const env = await setup();
+  const other = join(env.base, 'sessions', 'other123');
+  await mkdir(other, { recursive: true });
+  await writeFile(join(other, 'role.md'), 'Yesterday.');
+  const old = (Date.now() - 30 * 3600000) / 1000;
+  await utimes(other, old, old);
+  const launch = { agent: 'claude', model: 'fable' };
+  let second = null;
+  const run = (bin, args) => {
+    // A team relaunch prepares its members at the same time.
+    if (args[3] === 'octopus.session=other123' && !second) {
+      second = main(['prepare', JSON.stringify(spec(env.cwd, { ...launch, session: 'other123', system: 'Today.' }))],
+        { base: env.base, config: env.config, run: () => '{"terminals":[]}' });
+    }
+    return '{"terminals":[]}';
+  };
+  await prepare(env, launch, { run });
+  await second;
+  assert.equal(await readFile(join(other, 'role.md'), 'utf8'), 'Today.');
+});
+
+test('skills skips a folder it cannot read and lists the rest', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async () => {
+  const env = await setup();
+  const locked = join(env.home, '.claude/skills/locked');
+  await mkdir(locked, { recursive: true });
+  await skill(join(env.home, '.claude/skills/alpha'));
+  await skill(join(env.home, '.agents/skills/beta'));
+  await mkdir(join(env.home, '.codex'));
+  await writeFile(join(env.home, '.codex/skills'), 'not a folder');
+  await chmod(locked, 0o000);
+  try {
+    assert.deepEqual((await main(['skills', env.cwd], env)).map(found => found.id), ['~/.claude/skills/alpha', '~/.agents/skills/beta']);
+    await prepare(env, { skills: { mode: 'pick', ids: ['~/.agents/skills/beta'] } });
+  } finally {
+    await chmod(locked, 0o700);
+  }
+});
+
+test('a project skill must stay inside the project, so a project link no longer hides a home skill', async () => {
+  const env = await setup();
+  const shared = join(env.home, 'shared/beta'), foo = join(env.home, '.agents/skills/foo');
+  for (const folder of [shared, foo, join(env.cwd, '.claude/skills/inside')]) await skill(folder);
+  await symlink(foo, join(env.cwd, '.claude/skills/foo'));
+  await symlink(shared, join(env.cwd, '.claude/skills/outside'));
+  await mkdir(join(env.cwd, '.agents/skills/sneaky'), { recursive: true });
+  await symlink(join(shared, 'SKILL.md'), join(env.cwd, '.agents/skills/sneaky/SKILL.md'));
+  // The skills tool creates links like this one in the home folder.
+  await mkdir(join(env.home, '.claude/skills'), { recursive: true });
+  await symlink(shared, join(env.home, '.claude/skills/beta'));
+  assert.deepEqual((await main(['skills', env.cwd], env)).map(found => found.id), ['~/.claude/skills/beta', '~/.agents/skills/foo', './.claude/skills/inside']);
+  const { argv } = await prepare(env, { skills: { mode: 'pick', ids: ['~/.agents/skills/foo'] } });
+  assert.equal(argv[argv.indexOf('--skill') + 1], join(foo, 'SKILL.md'));
+  for (const id of ['./.claude/skills/foo', './.claude/skills/outside', './.agents/skills/sneaky']) {
+    await assert.rejects(prepare(env, { skills: { mode: 'pick', ids: [id] } }), { message: `Skill not found: ${id}. Choose it again in the agent’s profile.` });
+  }
+});
+
+// Claude Code links each skill under its folder name, and macOS compares names without case.
+test('two skills may share a name on OMP but not, in any case, on Claude Code', async () => {
+  const env = await setup();
+  await skill(join(env.cwd, '.claude/skills/Review'));
+  await skill(join(env.home, '.claude/skills/review'));
+  const ids = ['./.claude/skills/Review', '~/.claude/skills/review'];
+  const { argv } = await prepare(env, { skills: { mode: 'pick', ids } });
+  assert.deepEqual(argv.filter((arg, i) => argv[i - 1] === '--skill'), [join(env.cwd, '.claude/skills/Review/SKILL.md'), join(env.home, '.claude/skills/review/SKILL.md')]);
+  const claude = { agent: 'claude', model: 'fable', job: 'job12345' };
+  await prepare(env, claude);
+  await assert.rejects(prepare(env, { ...claude, skills: { mode: 'auto', ids } }), { message: 'Two selected skills are both named review.' });
+  // The refused launch left the previous session folder as it was.
+  await access(join(env.base, 'sessions', 'job12345', 'settings.json'));
+});
+
+test('without hosts.json, or with no host in it, Octopus is not installed', { skip: process.getuid?.() === 0 && 'root reads every file' }, async () => {
+  const env = await setup();
+  const message = 'Octopus is not installed on this machine. Run the installer.';
+  const fails = options => assert.rejects(main(['detect'], { base: env.base, ...options }), { message }, JSON.stringify(options));
+  await fails({});
+  const hosts = join(env.base, 'hosts.json');
+  for (const text of ['not json', '{}', '{"hosts":[]}', '{"hosts":[null]}', '{"hosts":{}}']) {
+    await writeFile(hosts, text);
+    await fails({});
+  }
+  await writeFile(hosts, JSON.stringify(env.config));
+  await chmod(hosts, 0o000);
+  try {
+    await fails({});
+  } finally {
+    await chmod(hosts, 0o600);
+  }
+  for (const config of [{}, { hosts: [] }, { hosts: 'x' }]) await fails({ config });
+});
+
+test('detect reports an agent this runtime does not know as not ok, without running it', async () => {
+  const env = await setup({ agents: { omp: { bin: '/opt/omp', version: '19.6.1' }, codex: { bin: '/opt/codex', version: '1.0.0' } } });
+  const run = bin => {
+    assert.equal(bin, '/opt/omp');
+    return 'omp/19.6.1';
+  };
+  assert.deepEqual(await main(['detect'], { ...env, run }), { agents: {
+    omp: { bin: '/opt/omp', version: '19.6.1', min: agents.omp.min, ok: true },
+    codex: { bin: '/opt/codex', version: null, min: null, ok: false },
+  } });
+});
+
+// Stands in for an adapter that needs environment variables, such as OpenCode's.
+async function withAdapter(prepareFake, body) {
+  const original = adapters.claude;
+  adapters.claude = { ...original, prepare: prepareFake };
+  try {
+    await body();
+  } finally {
+    adapters.claude = original;
+  }
+}
+
+test('environment variables follow PATH in one /usr/bin/env prefix', { skip: process.platform === 'win32' && 'Windows cannot pass them' }, async () => {
+  const remote = await setup({ path: '/opt/bin:/usr/bin' }), local = await setup();
+  const result = { args: ['--x', 'y'], env: { OPENCODE_CONFIG: '/s/config.json', NAME: 'a b' }, files: [], promptArgs: ['--prompt'] };
+  await withAdapter(() => result, async () => {
+    const claude = { agent: 'claude', model: 'fable' };
+    assert.deepEqual(await prepare(remote, claude), { argv: ['/usr/bin/env', 'PATH=/opt/bin:/usr/bin', 'OPENCODE_CONFIG=/s/config.json', 'NAME=a b',
+      '/opt/claude', '--x', 'y'], promptArgs: ['--prompt'], warnings: [] });
+    assert.deepEqual((await prepare(local, claude)).argv, ['/usr/bin/env', 'OPENCODE_CONFIG=/s/config.json', 'NAME=a b', '/opt/claude', '--x', 'y']);
+  });
+});
+
+test('on Windows an adapter that needs environment variables fails before any file is written', async () => {
+  const env = await setup();
+  const role = join(env.base, 'sessions', 'job12345', 'role.md');
+  await prepare(env, { agent: 'claude', model: 'fable' });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  await withAdapter(() => ({ args: [], env: { K: 'V' }, files: [{ path: 'role.md', text: 'Replaced.' }], promptArgs: [] }), async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      await assert.rejects(prepare(env, { agent: 'claude', model: 'fable' }), { message: 'Claude Code needs environment variables, which Herdr cannot pass on Windows.' });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+  assert.equal(await readFile(role, 'utf8'), 'Review the change.');
 });

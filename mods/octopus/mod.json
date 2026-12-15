@@ -3,6 +3,6 @@
   "title": "Octopus",
   "overlay": { "width": 1000, "height": 700 },
   "palette": [
-    { "title": "Octopus: Teams and workflows", "command": "mod.open", "args": {"name": "octopus"}, "group": "Octopus", "words": "agents roles models skills prompts pipeline OMP" }
+    { "title": "Octopus: Teams and workflows", "command": "mod.open", "args": {"name": "octopus"}, "group": "Octopus", "words": "agents roles models skills prompts pipeline OMP Claude" }
   ]
 }

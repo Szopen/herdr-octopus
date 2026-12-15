@@ -72,9 +72,9 @@ export default class Overview extends View {
     else run(panes().some(p=>p.terminal===address)?'pane.focus':'terminal.peek',{terminal:address});
   }
   card(node,t) {
-    const {address,state,name,host,turn,detail} = node;
+    const {address,state,name,host,agent,turn,detail} = node;
     const active = ['working','blocked','error'].includes(state);
-    const caption = [host,address?.split('/').pop()].filter(Boolean).join('  /  ');
+    const caption = [host,agent,address?.split('/').pop()].filter(Boolean).join('  /  ');
     const info = [name,caption,detail,address && 'Open terminal'].filter(Boolean).join('\n');
     return v_flex().w(W).h(H).flex_none().justify_between().p(10).rounded(9).bg(t.surface)
       .border_1().border_color(active?color(t,state):t.border).tooltip(info)

@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent';
 import { bindRoleTools } from './access.mjs';
+import { clip, runGit, views } from './git.mjs';
 
 // Loaded by Octopus role commands. Ordinary OMP sessions never write these reports.
 export default function bridge(pi: ExtensionAPI) {
@@ -14,21 +14,14 @@ export default function bridge(pi: ExtensionAPI) {
     const permitted = new Set((arg==='--tools' ? process.argv[index+1] || '' : arg.slice('--tools='.length)).split(',').filter(Boolean));
     bindRoleTools(pi,permitted);
   }
-  const git = {
-    status: ['status', '--short', '--branch', '--untracked-files=normal'],
-    staged: ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'],
-    diff: ['diff', '--no-ext-diff', '--no-textconv', '--no-color'],
-    log: ['log', '-8', '--no-show-signature', '--oneline', '--no-color'],
-  };
   if (!process.argv.includes('--no-context-files')) {
     pi.registerTool({
       name: 'octopus_git', label: 'Octopus · Git',
       description: 'Read Git status, staged or unstaged diff, or recent commits in the working folder. No writes.',
       parameters: pi.zod.object({ view: pi.zod.enum(['status', 'staged', 'diff', 'log']) }),
+      // git.mjs keeps the repository's own configuration from running programs.
       async execute(_id, { view }, _signal, _update, ctx) {
-        const text = execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...git[view]],
-          { cwd: ctx.cwd, encoding: 'utf8', maxBuffer: 4194304, timeout: 10000, windowsHide: true });
-        return { content: [{ type: 'text', text: text.length > 30000 ? text.slice(0, 30000) + '\n[truncated]' : text || '(empty)' }], details: { view } };
+        return { content: [{ type: 'text', text: clip(await runGit(views[view], ctx.cwd)) }], details: { view } };
       },
     });
   }

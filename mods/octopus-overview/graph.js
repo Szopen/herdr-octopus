@@ -1,3 +1,5 @@
+import { agentTitle } from './agents.js';
+import { selection } from './models.js';
 import { presets, roleName } from './roster.js';
 import { stages } from './stages.js';
 
@@ -10,8 +12,13 @@ const jobName = /^oct-([a-z0-9]{8,32})$/;
 function liveNode(host, term, agent) {
   const tab = agent?.tab_name !== String(agent?.tab_index) ? agent?.tab_name : null;
   const name = agent?.pane_name || tab || agent?.program?.name || term.program?.name || term.name || term.address;
+  const label = term.labels?.['octopus.agent'], launched = label ? agentTitle(label) : null;
+  const program = agent?.program?.name || term.program?.name;
   return {
     address:term.address, name, host:host.title, project:agent?.space_name,
+    // Octopus labels its own launches; anything else is named by Herdr's program table.
+    // A flow step without its label shows the planned agent before the program name (see flowBoard).
+    agent:launched || program, launched, program,
     state:agent?.status || term.status || 'starting', turn:term.turn,
     detail:agent?.title || term.title || '',
   };
@@ -21,6 +28,8 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
   const columns = stages(flow.steps).map((group,i) => group.map((step,k) => {
     const host = hosts[step.host], job = flow.rounds[i]?.[k];
     const live = job && jobs.get(prefix(host) + job.id);
+    // The agent the launch will run: the same rule as Octopus, including data saved before agents existed.
+    const planned = selection(host, step.profile, flow.defaults?.[step.host]).agent;
     // A terminal address can be reused. The per-job label or unique name is the identity.
     let state;
     if (job?.error) state = 'error';
@@ -29,7 +38,9 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
     else if (i < flow.rounds.length-1) state = 'handedOff';
     else if (offline.has(host.on)) state = 'offline';
     else state = job.address ? 'closed' : 'starting';
-    return { ...live, state, host:host.title, name:roleName(step), detail:job?.error || step.note || live?.detail || '' };
+    // Herdr names a launched agent by its runtime (omp, Node.js), so the label and then the plan come first.
+    return { ...live, state, host:host.title, name:roleName(step), agent:live?.launched || (planned && agentTitle(planned)) || live?.program,
+      detail:job?.error || step.note || live?.detail || '' };
   }));
   return { id:flow.id, name:flow.name, task:flow.task, closed:flow.closed, stage:flow.rounds.length, columns, preview };
 }

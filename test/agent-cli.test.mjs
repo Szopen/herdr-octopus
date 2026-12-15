@@ -411,22 +411,32 @@ test('skills skips a folder it cannot read and lists the rest', { skip: process.
   }
 });
 
-test('a project skill must stay inside the project, so a project link no longer hides a home skill', async () => {
+test('project skills reached through a link are listed and load on OMP; Claude Code may not use one that leaves the project', async () => {
   const env = await setup();
-  const shared = join(env.home, 'shared/beta'), foo = join(env.home, '.agents/skills/foo');
-  for (const folder of [shared, foo, join(env.cwd, '.claude/skills/inside')]) await skill(folder);
+  const shared = join(env.home, 'shared'), foo = join(env.home, '.agents/skills/foo');
+  for (const folder of [join(shared, 'lint'), join(shared, 'beta'), foo, join(env.cwd, '.claude/skills/inside')]) await skill(folder);
+  // The project's skills folder is a link to a shared checkout, one skill links to a home skill
+  // and one SKILL.md to a file elsewhere.
+  await mkdir(join(env.cwd, '.agents'));
+  await symlink(shared, join(env.cwd, '.agents/skills'));
   await symlink(foo, join(env.cwd, '.claude/skills/foo'));
-  await symlink(shared, join(env.cwd, '.claude/skills/outside'));
-  await mkdir(join(env.cwd, '.agents/skills/sneaky'), { recursive: true });
-  await symlink(join(shared, 'SKILL.md'), join(env.cwd, '.agents/skills/sneaky/SKILL.md'));
+  await mkdir(join(env.cwd, '.omp/skills/sneaky'), { recursive: true });
+  await symlink(join(shared, 'beta/SKILL.md'), join(env.cwd, '.omp/skills/sneaky/SKILL.md'));
   // The skills tool creates links like this one in the home folder.
   await mkdir(join(env.home, '.claude/skills'), { recursive: true });
-  await symlink(shared, join(env.home, '.claude/skills/beta'));
-  assert.deepEqual((await main(['skills', env.cwd], env)).map(found => found.id), ['~/.claude/skills/beta', '~/.agents/skills/foo', './.claude/skills/inside']);
-  const { argv } = await prepare(env, { skills: { mode: 'pick', ids: ['~/.agents/skills/foo'] } });
-  assert.equal(argv[argv.indexOf('--skill') + 1], join(foo, 'SKILL.md'));
-  for (const id of ['./.claude/skills/foo', './.claude/skills/outside', './.agents/skills/sneaky']) {
-    await assert.rejects(prepare(env, { skills: { mode: 'pick', ids: [id] } }), { message: `Skill not found: ${id}. Choose it again in the agent’s profile.` });
+  await symlink(join(shared, 'beta'), join(env.home, '.claude/skills/beta'));
+  // As before adapters, a project link comes first and hides the home skill it leads to.
+  const found = await main(['skills', env.cwd], env), ids = found.map(skill => skill.id);
+  assert.deepEqual(ids, ['./.claude/skills/foo', './.claude/skills/inside', './.agents/skills/lint', './.omp/skills/sneaky']);
+  assert.deepEqual(ids, oldCatalog(env, env.cwd).map(skill => skill.id));
+  const { argv } = await prepare(env, { skills: { mode: 'pick', ids } });
+  assert.deepEqual(argv.filter((arg, i) => argv[i - 1] === '--skill'), found.map(skill => skill.file));
+  // Claude Code is given access to each skill's folder.
+  const claude = { agent: 'claude', model: 'fable', job: 'job12345' };
+  await prepare(env, { ...claude, skills: { mode: 'auto', ids: ['./.claude/skills/inside'] } });
+  for (const id of ['./.claude/skills/foo', './.agents/skills/lint', './.omp/skills/sneaky']) {
+    await assert.rejects(prepare(env, { ...claude, skills: { mode: 'auto', ids: ['./.claude/skills/inside', id] } }), { message:
+      `Skill ${id} links outside the project, and Claude Code would be given access to that folder. Copy the skill into the project or choose it from your home folder.` });
   }
 });
 

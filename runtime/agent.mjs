@@ -77,12 +77,10 @@ const realOrNull = target => {
 };
 
 // Same roots, IDs, depth and de-duplication as the discovery script the mod ran before adapters.
-// A folder that cannot be read is skipped. A project skill must stay inside the project, so a
-// repository cannot point an agent at files elsewhere; home skills may link anywhere, as the
-// skills tool links them.
+// A folder that cannot be read is skipped.
 function discover(home, cwd) {
   const list = [], seen = new Set();
-  function scan(dir, key, depth, within) {
+  function scan(dir, key, depth) {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -94,19 +92,16 @@ function discover(home, cwd) {
       const folder = path.join(dir, entry.name), id = `${key}/${entry.name}`, file = path.join(folder, 'SKILL.md');
       try {
         if (fs.existsSync(file)) {
-          if (within && ![folder, file].every(target => inside(within, fs.realpathSync.native(target)))) continue;
           const real = fs.realpathSync(file);
           if (seen.has(real)) continue;
           seen.add(real);
           list.push({ id, name: entry.name, file, dir: folder });
-        } else if (depth && entry.isDirectory()) scan(folder, id, depth - 1, within);
+        } else if (depth && entry.isDirectory()) scan(folder, id, depth - 1);
       } catch { /* Skip an entry that cannot be read. */ }
     }
   }
-  const project = realOrNull(cwd);
-  for (const [dir, base, within] of [[cwd, '.', project], [home, '~', null]]) {
-    if (base === '.' && !project) continue;
-    for (const rel of roots[base]) scan(path.join(dir, rel), `${base}/${rel}`, 3, within);
+  for (const [dir, base] of [[cwd, '.'], [home, '~']]) {
+    for (const rel of roots[base]) scan(path.join(dir, rel), `${base}/${rel}`, 3);
   }
   return list.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -169,11 +164,17 @@ function resolveSkills(spec, home) {
   const found = new Map(discover(home, spec.cwd).map(skill => [skill.id, skill]));
   // An agent that links skills by folder name cannot hold two with one name. macOS and
   // Windows compare file names without case, so Review and review collide too.
-  const { skillsByName } = agentOf(spec.agent);
+  const { skillsByName, title } = agentOf(spec.agent);
+  const project = realOrNull(spec.cwd);
   const names = new Set();
   return spec.skills.ids.map(id => {
     const skill = found.get(id);
     if (!skill) throw new Error(`Skill not found: ${id}. Choose it again in the agent’s profile.`);
+    // Such an agent is given access to each skill's folder, so a project skill that links
+    // elsewhere would open that folder to it. Home skills may link anywhere, as the skills tool links them.
+    if (skillsByName && id.startsWith('./') && ![skill.dir, skill.file].every(target => within(project, realOrNull(target)))) {
+      throw new Error(`Skill ${id} links outside the project, and ${title} would be given access to that folder. Copy the skill into the project or choose it from your home folder.`);
+    }
     const name = skill.name.toLowerCase();
     if (skillsByName && names.has(name)) throw new Error(`Two selected skills are both named ${skill.name}.`);
     names.add(name);
@@ -202,6 +203,7 @@ const inside = (root, target) => {
   const rel = path.relative(root, target);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 };
+const within = (root, target) => root !== null && target !== null && (target === root || inside(root, target));
 
 // The folder is recreated for each launch. No entry may sit inside another,
 // so no write can pass through a link written by the same launch.

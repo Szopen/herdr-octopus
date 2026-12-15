@@ -574,6 +574,17 @@ test('a stale or empty report cannot be handed off to the next stage',async()=>{
   assert.equal(await collect([job],read),'Local / Storyteller\nA new story.');
 });
 
+test('a provisional report is not handed off: the agent is still working in the background',async()=>{
+  const reports=join(dir,'.herdr/octopus/reports');
+  await mkdir(reports,{recursive:true});
+  const job={id:'b1234567',step:{...step(1,'reviewer')}};
+  // Claude Code paused while background work runs; a later hook call replaces this file.
+  await writeFile(join(reports,job.id+'.json'),JSON.stringify({job:job.id,text:'Waiting for the test run.',provisional:true}));
+  await assert.rejects(collect([job],read),{message:'studio / Reviewer: still working in the background. Collect again when it has finished.'});
+  await writeFile(join(reports,job.id+'.json'),JSON.stringify({job:job.id,text:'No regressions.'}));
+  assert.equal(await collect([job],read),'studio / Reviewer\nNo regressions.');
+});
+
 test('overview joins parallel branches and follows status changes without reusing a stale terminal address',()=>{
   const steps=[step(0,'plan'),step(1,'designer','',true),step(1,'reviewer'),step(2,'test')];
   const jobs=steps.slice(0,2).map((step,i)=>({id:'a1234567'+i,step,address:i?'studio/t2':'t1'}));

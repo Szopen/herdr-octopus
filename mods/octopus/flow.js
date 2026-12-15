@@ -115,6 +115,8 @@ export async function collect(jobs, readTextFile) {
     if (!data) throw new Error(`${label}: no report yet. Check the terminal for pending approvals.`);
     const report = JSON.parse(data);
     if (report.job !== job.id || typeof report.text !== 'string' || !report.text.trim()) throw new Error(`${label}: invalid report.`);
+    // Written when the agent paused for background work; a later hook call replaces it.
+    if (report.provisional === true) throw new Error(`${label}: still working in the background. Collect again when it has finished.`);
     return `${label}\n${report.text}`;
   }));
   return reports.join('\n\n');

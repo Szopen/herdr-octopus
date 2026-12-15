@@ -2,9 +2,9 @@
 
 **Multi-agent development on one computer or across your fleet.**
 
-Run a team of [Oh My Pi](https://github.com/can1357/oh-my-pi) agents from [Herdr Desktop](https://herdr.dev/). Give a manager one goal, or decide exactly which agent runs on which computer. Watch their progress in one live diagram and open any agent’s terminal from its card.
+Run a team of coding agents from [Herdr Desktop](https://herdr.dev/): [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP), [Claude Code](https://claude.com/claude-code), or both in one team. Give a manager one goal, or decide exactly which agent runs on which computer. Watch their progress in one live diagram and open any agent’s terminal from its card.
 
-[Install](#install) · [Manager-led teams](#manager-led-teams) · [Distributed flows](#distributed-flows) · [Fleet](#connect-more-computers) · [Project sync](#project-sync) · [Troubleshooting](#troubleshooting-and-verification)
+[Install](#install) · [Agents](#agents) · [Manager-led teams](#manager-led-teams) · [Distributed flows](#distributed-flows) · [Fleet](#connect-more-computers) · [Project sync](#project-sync) · [Troubleshooting](#troubleshooting-and-verification)
 
 ![A tutorial flow across three computers: the local Planner sends work to Designer on studio and Reviewer on build in parallel, then Storyteller writes the copy and Test Designer checks it locally](overview.png)
 
@@ -21,23 +21,28 @@ A second computer is never required. Connecting a machine does not assign work t
 
 ## Install
 
-Use Herdr **Desktop**, not the standalone Herdr TUI. Launch Herdr once first. Install Git, [Node.js 22+](https://nodejs.org/), Herdr Core (`hc`) and OMP. Sign in to an OMP provider on each computer that will run agents. On Windows, use native executables, not `.cmd` wrappers.
+Use Herdr **Desktop**, not the standalone Herdr TUI. Launch Herdr once first. Install Git, [Node.js 22+](https://nodejs.org/), Herdr Core (`hc`) and at least one agent: OMP 19 or newer, or Claude Code 2.1.112 or newer. Sign in to each agent on every computer that will run it. On Windows, use native executables, not `.cmd` wrappers.
 
 ```sh
 git clone https://github.com/Szopen/herdr-octopus.git
 cd herdr-octopus
 hc --version
-omp models --json --no-extensions
 node install.mjs --root "~/Projects" --keys
 ```
 
-Replace `~/Projects` with the parent directory of your checkouts. Without `--root`, Fleet scans the immediate children of your home folder. The installer uses the configured OMP default if it resolves to an exact chat model, or the only available model. If it cannot choose unambiguously, copy a `selector` from the model list and run:
+Replace `~/Projects` with the parent directory of your checkouts. Without `--root`, Fleet scans the immediate children of your home folder. The installer finds OMP and Claude Code on each computer. OMP is the default agent when it is installed; pass `--agent claude` to make Claude Code the default. For OMP the installer uses the configured default model if it resolves to an exact chat model, or the only available model. If it cannot choose unambiguously, copy a `selector` from `omp models --json --no-extensions` and run:
 
 ```sh
 node install.mjs --root "~/Projects" --model "provider/model-id" --keys
 ```
 
-Replace `provider/model-id` with the actual selector. Run `node install.mjs --help` for options, including `--effort`, `--project`, and executable path overrides. No `npm install` is needed. **Run the installer rather than copying `mods/`**: it creates the host configuration, installs extensions and renders Herdr Core templates for your machine.
+Replace `provider/model-id` with the actual selector. Claude Code has no model list, so its default model is always named:
+
+```sh
+node install.mjs --root "~/Projects" --agent claude --model sonnet --keys
+```
+
+Use an alias (`fable`, `opus`, `sonnet`, `haiku`) or an exact model ID. Run `node install.mjs --help` for options, including `--effort`, `--project`, and executable path overrides. No `npm install` is needed. **Run the installer rather than copying `mods/`**: it creates the host configuration, installs the agent adapters and renders Herdr Core templates for your machine.
 
 Open the command palette and search for **Octopus: Teams and workflows**, **Octopus: Fleet** or **Octopus: Overview**. With `--keys`, Octopus adds **Ctrl+Shift+Y**, Fleet adds **Ctrl+Shift+J** and Overview adds **Ctrl+Shift+H** (Cmd instead of Ctrl on macOS) if the shortcuts are free. Existing bindings win. You can also open the panels from a terminal:
 
@@ -46,6 +51,23 @@ herdr-app do mod.open --name octopus
 herdr-app do mod.open --name octopus-fleet
 herdr-app do mod.open --name octopus-overview
 ```
+
+## Agents
+
+Every role runs on the agent you choose for it. The default comes from the machine, a project can override it, and a single team member or flow step can override that. Choose the agent in the model picker, above the model list. Only agents installed on that computer are offered.
+
+| | OMP | Claude Code |
+| --- | --- | --- |
+| Model list | From `omp models` on that computer | Aliases, or an exact model ID you type |
+| Tool limits | Per tool | Per tool |
+| Your own MCP servers | Off, read-only tools only, or all | Off or all |
+| Skills | Discovery, selected only, or off | Discovery plus selected, or off |
+
+- **Mixing agents.** A team or a flow can use both. The manager’s `team` tool works on either agent and can address teammates on either.
+- **Claude Code model IDs** cannot be checked before launch. A wrong ID shows as an error in that agent’s terminal.
+- **Session files.** For each launch Octopus writes that agent’s settings under `~/.herdr/octopus/sessions/` on the computer where it runs, and removes them a day after its terminal has closed. Octopus does not change your own agent settings or the project folder.
+- **Claude Code prompts.** A folder Claude Code has not seen shows its trust prompt in the terminal. If you choose “don’t ask again” in an approval prompt, Claude Code itself saves that rule to `.claude/settings.local.json` in the project.
+- **Windows.** Claude Code on a Windows controller is untested.
 
 ## Manager-led teams
 
@@ -78,10 +100,10 @@ Click **Overview** in the editor, run monitor or Fleet, or press **Ctrl+Shift+H*
 
 - **Edit team → Storyteller → + Add → Save roster** adds a fifth agent responsible for the story, character voices, dialogue, quest text and localization. Remove Designer first if you want four people instead. Storyteller is editable; it starts with edit and write tools subject to approval, without shell access.
 - **Agent types → + Create role** lets you name a role, define its responsibilities and choose read-only or approval-gated editing tools. Teams can contain 1–8 distinct roles. Custom roles are available across projects. Saved flows keep their own copy.
-- **Click a member card** to set its instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
+- **Click a member card** to set its agent, instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
 - **Click a step’s role** to replace it or create a type. Check the step instructions: changing roles preserves the instructions and resets its profile. Click the model beside the role to customize only that step. Team profiles do not leak into flows.
-- **Model priority:** agent override → project default → machine default. The picker queries the selected machine’s OMP catalog. Launches use `--model` and, when specified, `--thinking`. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
-- **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in OMP on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. Parallel flow stages expose only MCP tools declared read-only. OMP approvals and server permissions still apply.
+- **Agent and model priority:** agent override → project default → machine default. The agent and its model are chosen together. The picker queries the selected machine’s catalog for that agent. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
+- **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in that agent on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. In parallel flow stages OMP exposes only MCP tools declared read-only. Claude Code cannot filter them, so its parallel steps run without your MCP servers. The agent’s approvals and server permissions still apply.
 
 ## Distributed flows
 
@@ -97,7 +119,7 @@ Choose **New flow** or edit a starter. Add a stage or parallel step, click its n
 
 ![Octopus Fleet with three connected computers, their operating systems, memory and agent counts](fleet.png)
 
-Register trusted SSH machines in Herdr Core first. Each remote needs macOS or Linux, Node.js 18+, Git, `hc` and an authenticated OMP installation. Use the names shown by `hc machine ls`. Only machines passed with `--remote` are configured. Each host’s options follow its name; local options come first.
+Register trusted SSH machines in Herdr Core first. Each remote needs macOS or Linux, Node.js 18+, Git, `hc` and at least one signed-in agent. Use the names shown by `hc machine ls`. Only machines passed with `--remote` are configured. Each host’s options follow its name; local options come first.
 
 ```sh
 hc machine ls
@@ -106,9 +128,9 @@ node install.mjs --keys --root "~/Projects" --project "Game=~/Projects/game" \
   --remote build --root "~/Work" --project "Game=~/Work/game"
 ```
 
-If the hosts use different providers, put `--model "provider/model-id"` in each host’s option group. Quoted `~/` paths are expanded on the target machine. `--project` adds a favorite; it neither clones nor copies a repository.
+If the hosts use different agents or providers, put `--agent` and `--model` in each host’s option group. Quoted `~/` paths are expanded on the target machine. `--project` adds a favorite; it neither clones nor copies a repository.
 
-**Fleet** shows connectivity, OMP versions, free RAM, running agents and the selected checkout’s Git status. Pick the project under `studio` and click **Team** to run a whole team there while you work locally. You can also open a shell or start an individual OMP session with a specific model. Check the branch and revision on each host before sharing work.
+**Fleet** shows connectivity, installed agents and their versions, free RAM, running agents and the selected checkout’s Git status. Pick the project under `studio` and click **Team** to run a whole team there while you work locally. You can also open a shell or start a single session of any installed agent with a specific model. Check the branch and revision on each host before sharing work.
 
 ### Project sync
 
@@ -129,17 +151,18 @@ Add `--automations` to install three **disabled** Herdr Workspaces examples: wee
 Octopus runs local programs and can run programs on selected remote hosts through `hc`. Tool restrictions are not an OS sandbox. Read the role instructions and enable only trusted skills and tools. Prompts, outputs and project data may reach your chosen provider. Never put secrets in saved instructions or handoffs.
 
 - Desktop mods: `octopus`, `octopus-fleet` and `octopus-overview` under `~/.config/herdr-app/mods/` (or `HERDR_APP_HOME/mods/`). Herdr stores profiles, paths, recipes, tasks and recent runs in its shared state under `octopus.*`.
-- Per host: `~/.herdr/octopus/` contains the generated configuration, OMP extensions, reports and the install manifest. Each report keeps up to 5,000 characters of the final response; use the terminal for longer output. Herdr Core templates are `octopus-*.md` under its configured templates folder. The optional automation files go in `~/.herdr/automations/` on the controller.
+- Per host: `~/.herdr/octopus/` contains the generated configuration, agent adapters, OMP extensions, per-launch session files, reports and the install manifest. Each report keeps up to 5,000 characters of the final response; use the terminal for longer output. Herdr Core templates are `octopus-*.md` under its configured templates folder. The optional automation files go in `~/.herdr/automations/` on the controller.
 - **Update:** pull the repository and repeat your original install command with the same host order, project roots, favorites and options. Append new hosts at the end. Replaced managed files are backed up under `~/.herdr/octopus/backup-*`. The installer refuses to overwrite unrelated files.
 - **Remove:** stop sync, disable automations and close any Octopus agents you no longer need. Review `.install-manifest.json` under the runtime folder on each machine. Remove only the listed Octopus files and optional bindings you added. Preserve any reports or backups you want, then remove the runtime folder. Do not delete Herdr’s shared state or your projects.
 
 ## Troubleshooting and verification
 
 - **The manager only writes a plan:** use **Team**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
-- **An existing team still shows an old tool error:** OMP loads extensions at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.
-- **No model or missing skill:** check OMP sign-in and `omp models --json --no-extensions` on the target. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
+- **An existing team still shows an old tool error:** agents load their tools at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.
+- **No model or missing skill:** check that agent’s sign-in on the target; for OMP, also run `omp models --json --no-extensions` there. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
+- **An agent is missing from the picker:** it was not found on that computer at install time. Install it, sign in, and run the installer again with the same options.
 - **Missing report:** open the step’s terminal and check for an approval, cancellation or error. Only a completed final response becomes a handoff.
 - **Missing panel or template:** run `hc templates --json` and `herdr-app check` on each installed mod folder. Check `herdr-app status` for loading errors. Verify that the installer and the running app use the same home directories.
-- **Development:** `node --test test/workflows.test.mjs` exercises routing, roster changes, launch permissions, exact model selection, handoffs and sync readiness using temporary host settings. It does not contact a model or a remote.
+- **Development:** `node --test test/*.test.mjs` exercises the agent adapters, the installer’s plan, routing, roster changes, launch permissions, exact model selection, handoffs and sync readiness using temporary host settings. It does not contact a model or a remote.
 
 See [RECIPE.md](RECIPE.md) for the native panel design and behavior.

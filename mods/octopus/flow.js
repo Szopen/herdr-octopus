@@ -90,7 +90,7 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
       for (const id of ids) {
         const a = agentOf(id), found = h.agents?.[id];
         if (!found?.version) throw new Error(`${a.title} is not installed on ${h.title}.`);
-        if (compareVersions(found.version,a.min) < 0) throw new Error(`${a.title} ${found.version} on ${h.title} is older than ${a.min}.`);
+        if (compareVersions(found.version,a.min) < 0) throw new Error(`${a.title} ${found.version} on ${h.title} is older than ${a.min}. Update it and run the Octopus installer again.`);
       }
       const catalogs = Object.fromEntries(await Promise.all(ids.map(async id => [id, await listModels(h,id,cwd,exec)])));
       const selected = new Set(choices.map(c => requireModel(h,catalogs[c.agent],c).name));

@@ -578,9 +578,9 @@ test('preflight checks each step’s agent, version and model on its machine', a
     hosts[1].agents = {omp:installed.omp};
     await assert.rejects(preflight([claude],paths,exec),/studio · .+: Claude Code is not installed on studio\./);
     hosts[1].agents = {...installed,claude:{bin:'claude',version:'2.0.9'}};
-    await assert.rejects(preflight([claude],paths,exec),/Claude Code 2\.0\.9 on studio is older than 2\.1\.112\./);
+    await assert.rejects(preflight([claude],paths,exec),{message:`studio · ${dir}: Claude Code 2.0.9 on studio is older than 2.1.112. Update it and run the Octopus installer again.`});
     hosts[1].agents = {...installed,omp:{bin:'omp',version:'18.9.0'}};
-    await assert.rejects(preflight([omp],paths,exec),/OMP 18\.9\.0 on studio is older than 19\.0\.0\./);
+    await assert.rejects(preflight([omp],paths,exec),/OMP 18\.9\.0 on studio is older than 19\.0\.0\. Update it and run the Octopus installer again\.$/);
   } finally { hosts[1].agents = installed; }
 });
 

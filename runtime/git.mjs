@@ -106,13 +106,27 @@ export async function runGit(args, cwd) {
   if (isFile(path.join(top, '.git')) && !await pointsBack(data, top, () => lookup(['config', '--local', '--get', 'core.worktree']))) {
     throw new Error(`This folder’s .git file points to the Git data of another repository (${data}). Octopus reads Git only for this folder.`);
   }
-  const names = await lookup(['config', '-z', '--name-only', '--get-regexp', filters]);
-  const blank = names.split('\0').filter(Boolean).flatMap(key => {
+  // Filters the repository configures are switched off. The person's own, from the system and
+  // global files, keep working: each filter key gets the person's value, or none.
+  const filtersIn = async scope => entries(await lookup(['config', '-z', ...scope, '--get-regexp', filters]));
+  const all = await filtersIn([]);
+  const person = new Map(all.length ? [...await filtersIn(['--system', '--includes']), ...await filtersIn(['--global', '--includes'])] : []);
+  const switches = [...new Set(all.map(([key]) => key))].flatMap(key => {
     // -c splits at the first '=', so such a name cannot be switched off.
     if (key.includes('=')) throw new Error(`Octopus cannot read Git here: the filter ${key} cannot be switched off.`);
+    if (person.has(key)) return ['-c', person.get(key) === null ? key : `${key}=${person.get(key)}`];
     return ['-c', `${key}=${key.endsWith('.required') ? 'false' : ''}`];
   });
-  return run([...blank, ...args]);
+  return run([...switches, ...args]);
+}
+
+// [key, value] for each entry of git config -z --get-regexp, in Git's order. A key written
+// without a value is true, which -c expresses as the key alone.
+function entries(text) {
+  return text.split('\0').filter(Boolean).map(entry => {
+    const end = entry.indexOf('\n');
+    return end < 0 ? [entry, null] : [entry.slice(0, end), entry.slice(end + 1)];
+  });
 }
 
 // Same cap as the OMP bridge, without splitting a surrogate pair.

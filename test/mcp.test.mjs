@@ -161,6 +161,19 @@ const fresh = prefix => {
 const setupEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: setupEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+// runGit reads the person's own configuration from the home folder, as Git does: gitEnv drops
+// GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM. Give it an empty home; tests that set a global
+// filter use their own. Filter names are unusual, so a system configuration cannot define them.
+async function asPerson(home, run) {
+  const saved = [process.env.HOME, process.env.XDG_CONFIG_HOME];
+  [process.env.HOME, process.env.XDG_CONFIG_HOME] = [home, join(home, '.config')];
+  try {
+    return await run();
+  } finally {
+    [process.env.HOME, process.env.XDG_CONFIG_HOME] = saved;
+  }
+}
+[process.env.HOME, process.env.XDG_CONFIG_HOME] = [fresh('home'), join(scratch, 'no-config')];
 function repo(dir = fresh('repo')) {
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 'octopus@example.invalid');
@@ -196,11 +209,11 @@ test('Git runs with no GIT_* variable from the agent and never fetches missing o
 test('octopus_git runs no clean, smudge or process filter, and a required filter still reads', async () => {
   const marks = fresh('marks');
   const clean = repo();
-  git(clean, 'config', 'filter.lfs.clean', `${touch(marks, 'clean')}; cat`);
-  git(clean, 'config', 'filter.lfs.smudge', `${touch(marks, 'smudge')}; cat`);
+  git(clean, 'config', 'filter.octolfs.clean', `${touch(marks, 'clean')}; cat`);
+  git(clean, 'config', 'filter.octolfs.smudge', `${touch(marks, 'smudge')}; cat`);
   // Git LFS marks its filter as required, which would fail every view once the filter is blank.
-  git(clean, 'config', 'filter.lfs.required', 'true');
-  writeFileSync(join(clean, '.gitattributes'), '* filter=lfs\n');
+  git(clean, 'config', 'filter.octolfs.required', 'true');
+  writeFileSync(join(clean, '.gitattributes'), '* filter=octolfs\n');
   appendFileSync(join(clean, 'a.txt'), 'changed\n');
   const results = await everyView(clean);
   assert.match(results.diff, /^\+changed$/m);
@@ -211,6 +224,37 @@ test('octopus_git runs no clean, smudge or process filter, and a required filter
   appendFileSync(join(processed, 'a.txt'), 'changed\n');
   statDirty(join(processed, 'a.txt'));
   await everyView(processed);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git keeps the person’s own filters, such as Git LFS, working and switches off only the repository’s', async () => {
+  // A stand-in for Git LFS: clean stores the content and prints a pointer, smudge gives it back.
+  const store = fresh('store'), home = fresh('home'), global = join(home, '.gitconfig');
+  writeFileSync(join(store, 'clean'), `#!/bin/sh\ncat > '${store}/blob'\nprintf 'version https://git-lfs.github.com/spec/v1\\noid sha256:abc\\nsize 26\\n'\n`, { mode: 0o755 });
+  writeFileSync(join(store, 'smudge'), `#!/bin/sh\ncat > /dev/null\ncat '${store}/blob'\n`, { mode: 0o755 });
+  // As git lfs install writes it, with required written without a value.
+  writeFileSync(global, `[filter "octolfs"]\n\tclean = '${store}/clean'\n\tsmudge = '${store}/smudge'\n\trequired\n`);
+  const plain = (cwd, ...args) => execFileSync('git', args, { cwd, env: { ...setupEnv, GIT_CONFIG_GLOBAL: global }, encoding: 'utf8' });
+  const dir = repo();
+  writeFileSync(join(dir, '.gitattributes'), '*.bin filter=octolfs\n');
+  writeFileSync(join(dir, 'asset.bin'), 'asset line 1\nasset line 2\n');
+  plain(dir, 'add', '.');
+  plain(dir, 'commit', '-qm', 'asset');
+  // Only the time changed: Git cleans the file again, and plain Git sees no change.
+  statDirty(join(dir, 'asset.bin'));
+  assert.equal(plain(dir, '--no-optional-locks', 'status', '--short'), '');
+  const results = await asPerson(home, () => everyView(dir));
+  assert.equal(results.status, '## main\n');
+  assert.equal(results.diff, '');
+  // The repository redefines the person's driver: the person's own programs run, never its.
+  const marks = fresh('marks');
+  git(dir, 'config', 'filter.octolfs.clean', `${touch(marks, 'clean')}; cat`);
+  git(dir, 'config', 'filter.octolfs.process', touch(marks, 'process'));
+  git(dir, 'config', 'filter.octolfs.required', 'false');
+  statDirty(join(dir, 'asset.bin'));
+  const redefined = await asPerson(home, () => everyView(dir));
+  assert.equal(redefined.status, '## main\n');
+  assert.equal(redefined.diff, '');
   assert.deepEqual(readdirSync(marks), []);
 });
 

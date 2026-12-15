@@ -725,3 +725,21 @@ test('end to end: a file collision on a remote leaves both machines untouched', 
   assert.equal(result.status, 1);
   assert.deepEqual([snapshot(w.home), snapshot(w.studio)], before);
 });
+
+test('end to end: when this computer fails after a remote was updated, the error names it and a repeat completes', { skip: process.platform === 'win32' }, () => {
+  const w = world();
+  assert.ok(inside(w, w.env.HOME), w.env.HOME);
+  // The fake hc creates this file once studio is installed, so this computer refuses to overwrite it.
+  const blocker = path.join(w.home, '.herdr', 'octopus', 'agent.mjs');
+  const first = w.run(['--remote', 'studio'], { FAKE_AFTER_STUDIO_INSTALL: blocker });
+  assert.equal(first.stderr, `Octopus install: Refusing to overwrite an unrelated file: ${blocker}\n` +
+    'Octopus is already updated on studio. Fix the problem and run the same command again; it is safe to repeat.\n');
+  assert.equal(first.status, 1);
+  assert.ok(fs.existsSync(path.join(w.studio, '.herdr', 'octopus', 'hosts.json')));
+  assert.equal(fs.existsSync(path.join(w.home, '.herdr', 'octopus', 'hosts.json')), false);
+  fs.rmSync(blocker);
+  const second = w.run(['--remote', 'studio']);
+  assert.equal(second.stderr, '');
+  assert.equal(second.status, 0);
+  assert.equal(second.stdout, 'Installed Octopus on this computer and 1 remote(s). Open Octopus from the Herdr command palette.\n');
+});

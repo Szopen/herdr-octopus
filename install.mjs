@@ -581,8 +581,20 @@ function main(args) {
     if (backup) console.log(`${host.title}: replaced files backed up in ${backup}`);
     for (const warning of warnings) console.warn(warning);
   };
-  remotePlans.forEach((plan, i) => report(hosts[i + 1], installOnRemote(hosts[i + 1], plan, false)));
-  report(hosts[0], applyPlan(localPlan, false, fs, path));
+  // Remotes are updated first. If a later step fails, say where Octopus is already updated.
+  const updated = [];
+  try {
+    remotePlans.forEach((plan, i) => {
+      const result = installOnRemote(hosts[i + 1], plan, false);
+      updated.push(hosts[i + 1].title);
+      report(hosts[i + 1], result);
+    });
+    report(hosts[0], applyPlan(localPlan, false, fs, path));
+  } catch (error) {
+    const done = updated.length ? `Octopus is already updated on ${updated.join(', ')}. ` : '';
+    error.message += `\n${done}Fix the problem and run the same command again; it is safe to repeat.`;
+    throw error;
+  }
   console.log(`Installed Octopus on this computer${remotes.length ? ` and ${remotes.length} remote(s)` : ''}. Open Octopus from the Herdr command palette.`);
 }
 

@@ -22,7 +22,8 @@ const usage = `Install Herdr Octopus (Node.js 22+).
 
   node install.mjs [local options] [--remote HC_NAME [remote options]] ...
 
-Each host needs Herdr Core and at least one agent: OMP or Claude Code.
+Each host needs Herdr Core and at least one agent:
+${agentIds.map(id => `  ${agents[id].title} ${agents[id].min} or newer`).join('\n')}
 
 Global options:
   --help         Show this help without discovering tools or writing files.
@@ -107,20 +108,41 @@ function absolute(value, home, platform, label) {
   return normalized === flavor.parse(normalized).root ? portable : portable.replace(/\/$/, '');
 }
 
-function executable(name, override, home, optional = false) {
-  const candidates = override ? [absolute(override, home, process.platform, `--${name}`)] :
-    (process.env.PATH ?? '').split(path.delimiter).flatMap(dir => path.isAbsolute(dir) ?
-      (process.platform === 'win32' ? ['.exe', '.com'] : ['']).map(ext => path.join(dir, name + ext)) : []);
-  for (const candidate of candidates) {
-    if (process.platform === 'win32' && !/\.(?:exe|com)$/i.test(candidate)) continue;
+// The tool's absolute path, or null for an optional tool that is not installed. Windows runs .cmd and .bat files
+// only through cmd.exe, which Octopus does not use, so a wrapper gets its own message. Tests pass the environment.
+export function executable(name, override, home, optional = false,
+  { platform = process.platform, PATH = process.env.PATH ?? '', files = fs, warn = system.warn } = {}) {
+  const windows = platform === 'win32';
+  const flavor = windows ? path.win32 : path.posix;
+  const usable = file => {
     try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      if (fs.statSync(candidate).isFile()) return absolute(candidate, home, process.platform, name);
+      files.accessSync(file, fs.constants.X_OK);
+      return files.statSync(file).isFile();
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      return false;
     }
+  };
+  const wrapper = `a native ${name}.exe is required, not a .cmd or .bat wrapper.`;
+  if (override) {
+    const file = absolute(override, home, platform, `--${name}`);
+    if (windows && /\.(?:cmd|bat)$/i.test(file)) throw new Error(`Can't use --${name} ${file}: ${wrapper} Pass the absolute path of ${name}.exe.`);
+    if ((!windows || /\.(?:exe|com)$/i.test(file)) && usable(file)) return file;
+  } else {
+    const dirs = PATH.split(flavor.delimiter).filter(dir => flavor.isAbsolute(dir));
+    const first = exts => dirs.flatMap(dir => exts.map(ext => flavor.join(dir, name + ext))).find(usable);
+    const found = first(windows ? ['.exe', '.com'] : ['']);
+    if (found) return absolute(found, home, platform, name);
+    const script = windows ? first(['.cmd', '.bat']) : null;
+    if (script) {
+      const file = absolute(script, home, platform, name);
+      const next = `Put ${name}.exe on PATH or ${optional ? 'pass' : 'supply'} --${name} with its absolute path.`;
+      if (!optional) throw new Error(`Can't use ${file}: ${wrapper} ${next}`);
+      warn(`Skipping ${file}: ${wrapper} ${next}`);
+      return null;
+    }
+    if (optional) return null;
   }
-  if (optional && !override) return null;
   throw new Error(`Can't find an executable ${name}. Put it on PATH or supply --${name} with its absolute path.`);
 }
 
@@ -224,6 +246,10 @@ export function settings(opts, info, localHC = info.hc, sys = system) {
     (path.posix.isAbsolute(info.xdg ?? '') ? info.xdg : `${home}/.config`);
   const templates = file(opts.templates ?? `${config}/herdr-core/templates`, '--templates');
   const root = file(opts.root ?? home, '--root');
+  // The launch PATH goes into every template command, where a line break would end the frontmatter line.
+  if (opts.on && /[\u0000-\u001f\u007f]/.test(info.path)) {
+    throw new Error(`${title}: the remote PATH contains a line break or another control character. Fix PATH in the shell startup files on ${opts.on} and run the installer again.`);
+  }
   const launchPath = opts.on ? [...new Set([node, ...Object.values(bins), hc].map(p => path.posix.dirname(p))
     .concat(info.path.split(':').filter(p => p.startsWith('/'))))].join(':') : '';
   const installed = {};
@@ -320,7 +346,8 @@ function selectModel(opts, host, localHC, sys) {
 function selectClaudeModel(opts, host) {
   const { model } = opts;
   const effort = opts.effort === 'none' ? '' : opts.effort ?? '';
-  if (!model) throw new Error(`${host.title}: specify --model for Claude Code, for example --model sonnet.`);
+  const flag = host.on ? `--remote ${host.on} --model` : '--model';
+  if (!model) throw new Error(`${host.title}: specify ${flag} for Claude Code, for example ${flag} sonnet.`);
   if (!validModel('claude', model)) throw new Error(`${host.title}: --model ${model} is not a Claude Code model. Use an alias such as sonnet or a full model ID.`);
   if (!validEffort('claude', effort)) {
     throw new Error(`${host.title}: Claude Code does not support --effort ${effort}. Available levels: ${['none', ...agents.claude.efforts].join(', ')}`);

@@ -11,7 +11,7 @@ import { agentIds, agents } from '../runtime/agents/meta.mjs';
 import { roleIds, roles } from '../runtime/roles.mjs';
 
 // A namespace import: a function that a later step exports is undefined until then, so only its tests fail.
-const { parseArgs, settings, template, makePlan, applyPlan, localInfo, remoteInfo } = install;
+const { parseArgs, settings, template, makePlan, applyPlan, localInfo, remoteInfo, executable } = install;
 const installer = fileURLToPath(new URL('../install.mjs', import.meta.url));
 const folders = [];
 after(() => { for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -307,6 +307,42 @@ test('Claude Code needs an explicit model and an effort level it knows', () => {
     { message: 'Local: Claude Code does not support --effort auto. Available levels: none, low, medium, high, xhigh, max' });
   const host = claude(['--model', 'claude-opus-4-5[1m]', '--effort', 'none']);
   assert.deepEqual([host.model, host.effort], ['claude-opus-4-5[1m]', '']);
+  assert.throws(() => settings(parseArgs(['--remote', 'studio']).hosts[1], info({ claude: bins.claude }), bins.hc, machine()),
+    { message: 'studio: specify --remote studio --model for Claude Code, for example --remote studio --model sonnet.' });
+});
+
+test('a line break or other control character in a remote PATH is rejected before it reaches a template', () => {
+  for (const reported of ['/usr/bin\n---\n/bin', '/usr/bin:/opt/a\rb', '/usr/bin:/opt/\u001b[31m', '/usr/bin:/opt/\u007f']) {
+    const sys = machine();
+    assert.throws(() => settings(parseArgs(['--remote', 'studio']).hosts[1], { ...info(), path: reported }, bins.hc, sys),
+      { message: 'studio: the remote PATH contains a line break or another control character. Fix PATH in the shell startup files on studio and run the installer again.' });
+    assert.deepEqual(sys.calls, []);
+  }
+});
+
+test('on Windows a .cmd or .bat wrapper gets a message that a native .exe is required', () => {
+  const present = new Set(['C:\\tools\\claude.cmd', 'C:\\npm\\omp.bat', 'D:\\later\\omp.exe', 'C:\\npm\\node.cmd', 'C:\\bin\\hc.exe']);
+  const files = {
+    accessSync(file) { if (!present.has(file)) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' }); },
+    statSync: () => ({ isFile: () => true }),
+  };
+  const warnings = [];
+  const windows = PATH => ({ platform: 'win32', PATH, files, warn: message => warnings.push(message) });
+  const home = 'C:/Users/ada';
+  assert.equal(executable('claude', undefined, home, true, windows('C:\\tools;C:\\bin')), null);
+  assert.deepEqual(warnings, ['Skipping C:/tools/claude.cmd: a native claude.exe is required, not a .cmd or .bat wrapper. Put claude.exe on PATH or pass --claude with its absolute path.']);
+  // A native executable later on PATH wins over a wrapper.
+  assert.equal(executable('omp', undefined, home, true, windows('C:\\npm;D:\\later')), 'D:/later/omp.exe');
+  assert.throws(() => executable('node', undefined, home, false, windows('C:\\npm')),
+    { message: "Can't use C:/npm/node.cmd: a native node.exe is required, not a .cmd or .bat wrapper. Put node.exe on PATH or supply --node with its absolute path." });
+  assert.throws(() => executable('claude', 'C:\\tools\\claude.cmd', home, true, windows('')),
+    { message: "Can't use --claude C:/tools/claude.cmd: a native claude.exe is required, not a .cmd or .bat wrapper. Pass the absolute path of claude.exe." });
+  assert.throws(() => executable('omp', '~/AppData/npm/omp.BAT', home, true, windows('')),
+    { message: "Can't use --omp C:/Users/ada/AppData/npm/omp.BAT: a native omp.exe is required, not a .cmd or .bat wrapper. Pass the absolute path of omp.exe." });
+  assert.equal(executable('hc', undefined, home, false, windows('C:\\bin')), 'C:/bin/hc.exe');
+  assert.throws(() => executable('hc', undefined, home, false, windows('C:\\tools')),
+    { message: "Can't find an executable hc. Put it on PATH or supply --hc with its absolute path." });
+  assert.equal(warnings.length, 1);
 });
 
 test('a host entry records each installed agent and the default agent’s model', () => {
@@ -464,7 +500,11 @@ test('the plan installs every runtime file and gives each mod its generated modu
 test('--help explains the agent options and that OMP is optional', () => {
   const result = spawnSync(process.execPath, [installer, '--help'], { encoding: 'utf8', env: isolated() });
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^Each host needs Herdr Core and at least one agent: OMP or Claude Code\.$/m);
+  assert.match(result.stdout, /^Each host needs Herdr Core and at least one agent:$/m);
+  for (const id of agentIds) {
+    const { title, min } = agents[id];
+    assert.ok(result.stdout.includes(`\n  ${title} ${min} or newer\n`), `${title} ${min}`);
+  }
   assert.match(result.stdout, /^ {2}--agent ID {11}Default agent: omp or claude\./m);
   assert.match(result.stdout, /^ {2}--claude PATH {8}Override the Claude Code executable\.$/m);
 });

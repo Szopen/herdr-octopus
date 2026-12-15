@@ -567,6 +567,38 @@ test('a relaunched team member gets its own session and leaves the old one in pl
   assert.match(await read(join(runtime,'sessions',old,'role.md')),/^Role instructions:/);
 });
 
+test('openTeam starts a mixed team with hc run, the manager with a goal last', async () => {
+  const members = roster(['manager','developer','reviewer'],[]), project = {agent:'claude',model:'sonnet',effort:''};
+  // The reviewer has no stored profile: it runs its role's default on the project's Claude Code model.
+  const profiles = {
+    manager:{...await baseProfile(hosts[0],'manager',true,read),agent:'omp',model:'local/chat'},
+    developer:{...await baseProfile(hosts[0],'developer',true,read),agent:'claude',model:'sonnet',first:'Start with the failing test.'},
+  };
+  const team = launch.padStart(20,'0'), goal = 'Add a settings page.', asked = [], {runs,fake} = recordHc();
+  const result = await openTeam(0,paths,[],launch,fake,read,profiles,project,members,initial=>{ asked.push(initial.map(m=>m.role)); return true; },goal);
+  assert.deepEqual(asked,[['developer']]);
+  const layout = JSON.stringify(members.map(m=>[m.key,m.title]));
+  const expected = (i,agent) => ({'herdr.space':'sp'+team,'herdr.tab':'t'+team+i,'octopus.team':team,'octopus.role':members[i].key,'octopus.roster':layout,
+    'octopus.agent':agent,'octopus.session':'s'+team+i+launch,where:members[i].title,...(i ? {} : {'octopus.dispatch':'on'})});
+  // The manager must not dispatch its goal before its peers exist.
+  assert.deepEqual(runs.map(labels),[expected(1,'claude'),expected(2,'claude'),expected(0,'omp')]);
+  for (const r of runs) assert.deepEqual([r[0],r[r.indexOf('--cwd')+1],r.includes('--on')],['run',dir,false]);
+  const [developer,reviewer,manager] = runs.map(r=>r.slice(r.indexOf('--')+1));
+  assert.deepEqual([developer[0],developer.at(-2),developer.at(-1)],['claude','--','Initial task:\nStart with the failing test.']);
+  // No first message: nothing follows the command, not even the -- separator.
+  assert.deepEqual([reviewer[0],reviewer.indexOf('--')],['claude',-1]);
+  assert.deepEqual([manager[0],manager.at(-1)],['omp','Team goal:\n'+goal]);
+  assert.deepEqual(result,{space:'sp'+team,name:dir.split('/').pop(),tabs:members.map((m,i)=>({id:'t'+team+i,name:m.title}))});
+});
+
+test('openTeam prepares and starts nothing when preflight fails', async () => {
+  const members = roster(['manager','developer'],[]), {runs,prepares,fake} = recordHc();
+  // A well-formed OMP model ID that the target's catalog lacks: only preflight can tell.
+  const profiles = {developer:{...await baseProfile(hosts[0],'developer',true,read),model:'lab/gone'}};
+  await assert.rejects(openTeam(0,paths,[],launch,fake,read,profiles,null,members,()=>true,'Ship it.'),/Local · .+: lab\/gone is unavailable\. Select another model\./);
+  assert.deepEqual([runs,prepares],[[],[]]);
+});
+
 test('preflight checks each step’s agent, version and model on its machine', async () => {
   const reviewer = await baseProfile(hosts[1],'reviewer',false,read), planner = await baseProfile(hosts[1],'plan',false,read);
   const claude = {...step(1,'reviewer'),profile:{...reviewer,agent:'claude',model:'claude-fable-5-2',effort:'high'}};

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -54,8 +54,10 @@ const { stages } = await import(new URL('stages.js',mod));
 await cp(new URL('../mods/octopus-overview/graph.js',import.meta.url),new URL('graph.js',mod));
 const { snapshot } = await import(new URL('graph.js',mod));
 const { teamArgs, openTeam, projectTeam } = await import(new URL('team.js',mod));
-const { defaultTeam, initialTypes, asMember, roleDraft, roster, customProfile } = await import(new URL('roster.js',mod));
-const { agentCommand, baseProfile, validateProfile } = await import(new URL('profiles.js',mod));
+const { defaultTeam, initialTypes, asMember, roleDraft, roster, customProfile, teamGuide } = await import(new URL('roster.js',mod));
+const { agentCommand, availableTools, baseProfile, buildSpec, catalog, validateProfile } = await import(new URL('profiles.js',mod));
+const { roles } = await import(new URL('roles.js',mod));
+const { agents } = await import(new URL('agents.js',mod));
 const { callRuntime, defaultModel, listModels, plainCommand, requireModel, runtimeCall, selection } = await import(new URL('models.js',mod));
 const { ready } = await import(new URL('sync.js',mod));
 const story = initialTypes.find(t=>t.id==='storyteller');
@@ -63,7 +65,6 @@ const author = roleDraft({id:'r1234567890',title:'  World   Writer ',brief:'Own 
 const paths = hosts.map(()=>dir);
 const read = path => readFile(path,'utf8');
 const id = '123456789abcdef12345';
-await cp(new URL('../templates/',import.meta.url),hosts[0].templates,{recursive:true});
 
 test('one machine can run a four-step recipe without any remote config', async () => {
   const local = await import(new URL('flow.js',await fixture(1)));
@@ -120,20 +121,112 @@ test('a custom writer or elevated step must run alone, including after an overri
   assert.throws(()=>validateProfile({...customProfile(author),mode:'pick',skills:[]},author.id,true));
 });
 
+test('role defaults come from roles.js and a new profile inherits its agent', async () => {
+  for (const role of ['manager','designer','developer','reviewer','plan','test','opinion']) {
+    assert.deepEqual(await baseProfile(hosts[1],role,false,read),{system:roles[role].system,first:'',agent:'',model:'',effort:'',
+      approval:'write',tools:roles[role].tools,mode:role==='opinion'?'none':'auto',skills:[]});
+  }
+  assert.deepEqual((await baseProfile(hosts[1],'manager',true,read)).tools,[...roles.manager.tools,'team']);
+  // The defaults are frozen and shared; the editor changes its own copy.
+  (await baseProfile(hosts[1],'plan',false,read)).tools.push('bash');
+  assert.deepEqual(roles.plan.tools,['read','grep','glob','octopus_git']);
+  await assert.rejects(baseProfile(hosts[1],'lead',false,read),/Role not found/);
+});
+
+test('a profile is checked against the agent that runs it', async () => {
+  const p = customProfile(author), skill = ['./.claude/skills/demo'];
+  assert.deepEqual(availableTools(author.id,false,'claude'),['read','grep','glob','octopus_git','todo','ask','web_search','lsp','edit','write','bash']);
+  assert.ok(availableTools('manager',true,'claude').includes('team'));
+  assert.deepEqual(availableTools('opinion',false,'claude'),['todo','ask']);
+  validateProfile({...p,tools:['read','ast_edit']},author.id,false);
+  assert.throws(()=>validateProfile({...p,tools:['read','ast_edit']},author.id,false,'claude'),/Claude Code has no ast_edit tool\./);
+  assert.throws(()=>validateProfile({...p,agent:'claude',model:'sonnet',tools:['ast_edit']},author.id,false),/Claude Code has no ast_edit tool\./);
+  validateProfile({...p,mode:'pick',skills:skill},author.id,false);
+  assert.throws(()=>validateProfile({...p,mode:'pick',skills:skill},author.id,false,'claude'),/Claude Code cannot load only selected skills\./);
+  validateProfile({...p,mode:'auto',skills:skill},author.id,false,'claude');
+  assert.throws(()=>validateProfile({...p,mode:'auto',skills:skill,tools:['grep']},author.id,false,'claude'),/allow the read tool/);
+  assert.throws(()=>validateProfile({...p,model:'opus'},author.id,false),/Choose a provider and model from the list\./);
+  validateProfile({...p,model:'opus'},author.id,false,'claude');
+  assert.throws(()=>validateProfile({...p,agent:'claude',model:'lab/deep'},author.id,false),/exact ID/);
+  const { mcp } = agents.claude;
+  try {
+    agents.claude.mcp = ['off'];
+    assert.throws(()=>validateProfile({...p,mcp:true},author.id,false,'claude'),/Claude Code cannot use MCP servers\./);
+    validateProfile({...p,mcp:false},author.id,false,'claude');
+  } finally { agents.claude.mcp = mcp; }
+  const calls = [];
+  assert.deepEqual(await catalog(hosts[2],dir,async (...call)=>{ calls.push(call); return {code:0,stdout:'[]',stderr:''}; }),[]);
+  assert.deepEqual(calls,[['/usr/bin/env',['PATH=/usr/bin:/bin','node',dir+'/.herdr/octopus/agent.mjs','skills'],{on:'build',cwd:dir,timeout:20000}]]);
+});
+
 test('manager sees only active peers and initial tasks require approval before starting any agent', async () => {
   const members=roster(['manager',story.id,author.id],[story,author]);
   const manager = await baseProfile(hosts[0],'manager',true,read);
   manager.first='Check the team status.';
-  const args=await teamArgs(0,dir,id,members[0],manager,null,null,members);
+  const args=await teamArgs(0,dir,id,members[0],manager,exec,null,members);
   const prompt = args[args.indexOf('--append-system-prompt')+1];
   assert.deepEqual(JSON.parse(prompt.match(/^OCTOPUS_MEMBERS=(.*)$/m)[1]),{storyteller:'Storyteller',[author.id]:'World Writer'});
   assert.ok(args[args.indexOf('--tools')+1].split(',').includes('team'));
-  const solo = await teamArgs(0,dir,id,members[0],manager,null,null,[members[0]]);
+  const solo = await teamArgs(0,dir,id,members[0],manager,exec,null,[members[0]]);
   assert.ok(!solo[solo.indexOf('--tools')+1].split(',').includes('team'));
-  const result=await openTeam(0,paths,[],id,null,read,{manager},null,members,initial=>{
+  const result=await openTeam(0,paths,[],id,exec,read,{manager},null,members,initial=>{
     assert.deepEqual(initial.map(m=>m.role),['manager']); return false;
   });
   assert.equal(result,null);
+});
+
+test('an OMP manager keeps today’s roster header and prompt, so team.ts can read it', async () => {
+  const members=roster(['manager',story.id,author.id],[story,author]);
+  const manager=await baseProfile(hosts[0],'manager',true,read);
+  const {argv}=await agentCommand(hosts[0],dir,'manager',manager,exec,{teamId:id,members,session:'s'+id+'0'});
+  const prompt=argv[argv.indexOf('--append-system-prompt')+1];
+  assert.equal(prompt,`OCTOPUS_TEAM=${id}\nOCTOPUS_MEMBERS={"storyteller":"Storyteller","${author.id}":"World Writer"}\n`+teamGuide(members)+
+    'Role instructions:\n'+manager.system+'\nWork only with this project team on this machine. Wait if no task is assigned. Preserve others’ changes, respect approvals, and do not share secrets. Reply in the user’s language.');
+  assert.match(prompt,/^OCTOPUS_TEAM=[a-f0-9]{20}\nOCTOPUS_MEMBERS=\{[^\n]*\}\nThis is a live team, NOT a staged flow\./);
+  assert.deepEqual([argv[0],argv.includes('--no-extensions')],['omp',true]);
+  assert.deepEqual(argv.flatMap((a,i)=>argv[i-1]==='-e' ? [a] : []),[runtime+'/bridge.ts',runtime+'/team.ts']);
+});
+
+test('the launch spec is agent-neutral and never looser than the profile', async () => {
+  const members=roster(['manager',story.id],[story]);
+  const manager=await baseProfile(hosts[0],'manager',true,read);
+  assert.deepEqual(buildSpec(hosts[0],dir,'manager',manager,{teamId:id,members,session:'s'+id+'0'}),{
+    session:'s'+id+'0',agent:'omp',model:'local/chat',effort:'',cwd:dir,role:'manager',
+    system:teamGuide(members)+'Role instructions:\n'+manager.system+'\nWork only with this project team on this machine. Wait if no task is assigned. Preserve others’ changes, respect approvals, and do not share secrets. Reply in the user’s language.',
+    tools:[...roles.manager.tools,'team'],approval:'write',mcp:'off',skills:{mode:'auto',ids:[]},context:true,job:null,
+    team:{id,members:{storyteller:'Storyteller'}}});
+  const solo=buildSpec(hosts[0],dir,'manager',manager,{teamId:id,members:[members[0]],session:'s'+id+'0'});
+  assert.deepEqual([solo.team,solo.tools.includes('team'),solo.system.startsWith('Role instructions:')],[null,false,true]);
+  const opinion=buildSpec(hosts[0],folder(step(0,'opinion'),paths),'opinion',await baseProfile(hosts[0],'opinion',false,read),{job:id,session:id});
+  assert.deepEqual([opinion.context,opinion.skills,opinion.job,opinion.tools],[false,{mode:'none',ids:[]},id,['todo']]);
+  const h={...hosts[2],mcp:true}, p={...customProfile(author),mode:'none',skills:['./.claude/skills/demo']};
+  const spec=(agent,model,parallel)=>buildSpec(h,dir,author.id,{...p,agent,model},{type:author,parallel,job:id,session:id});
+  assert.match(spec('omp','lab/deep',false).system,/^Custom role: World Writer\nResponsibilities: Own quest text\.\nRole instructions:\n/);
+  assert.deepEqual([spec('omp','lab/deep',false).mcp,spec('omp','lab/deep',true).mcp],['all','read']);
+  // Claude Code cannot filter MCP tools to read-only ones, so a parallel step gets none.
+  assert.deepEqual([spec('claude','sonnet',false).mcp,spec('claude','sonnet',true).mcp],['all','off']);
+  assert.deepEqual(spec('claude','sonnet',true).skills,{mode:'none',ids:[]});
+  assert.equal(buildSpec(hosts[2],dir,author.id,{...p,mcp:true},{type:author,session:id}).mcp,'all');
+  assert.throws(()=>buildSpec({...hosts[0],model:''},dir,author.id,p,{type:author,session:id}),/Select a model before starting an agent\./);
+  assert.throws(()=>buildSpec(hosts[0],dir,author.id,{...p,tools:['ast_edit']},{type:author,session:id,project:{agent:'claude',model:'sonnet',effort:''}}),/Claude Code has no ast_edit tool\./);
+});
+
+test('agentCommand prepares the session on the target, including selected skills with discovery on', async () => {
+  const project=join(dir,'skills project'), skill=join(project,'.claude/skills/demo');
+  await mkdir(skill,{recursive:true});
+  await writeFile(join(skill,'SKILL.md'),'---\nname: demo\ndescription: Demo skill.\n---\nSay hello.');
+  const h={...hosts[0],mcp:true}, p={...customProfile(author),agent:'claude',model:'sonnet',effort:'high',mode:'auto',skills:['./.claude/skills/demo']};
+  const command=await agentCommand(h,project,author.id,p,exec,{type:author,parallel:true,job:id,session:id});
+  const session=join(runtime,'sessions',id);
+  assert.deepEqual([command.argv[0],command.promptArgs,command.agent,command.session],['claude',['--'],'claude',id]);
+  assert.ok(command.argv.includes('--strict-mcp-config'));
+  assert.equal(command.argv[command.argv.indexOf('--add-dir')+1],session+'/skills');
+  assert.equal(await realpath(join(session,'skills/.claude/skills/demo')),await realpath(skill));
+  assert.match(await read(join(session,'role.md')),/^Custom role: World Writer\nResponsibilities: Own quest text\.\nRole instructions:\n/);
+  const omp=await agentCommand(h,project,author.id,{...p,agent:'omp',model:'lab/deep'},exec,{type:author,parallel:true,job:id,session:id});
+  assert.deepEqual([omp.argv[0],omp.promptArgs,omp.agent],['omp',[],'omp']);
+  assert.ok(omp.argv.includes('--octopus-mcp=read') && omp.argv.includes('--skill') && !omp.argv.includes('--no-skills'));
+  await assert.rejects(agentCommand(h,project,author.id,{...p,skills:['./.claude/skills/gone']},exec,{type:author,session:id}),/Skill not found: \.\/\.claude\/skills\/gone\./);
 });
 
 test('convert eight steps to a single-host team without broadcasting the goal or changing the flow', async () => {
@@ -149,7 +242,7 @@ test('convert eight steps to a single-host team without broadcasting the goal or
   assert.deepEqual(profiles[story.id],{...steps[2].profile,system:steps[2].profile.system+'\nProject responsibility: Own storyteller'});
   const members=roster(ids,types);
   const goal='Give the parallel work to the appropriate people.';
-  const commands=await Promise.all(members.map(m=>teamArgs(2,dir,id,m,profiles[m.role],null,null,members,goal)));
+  const commands=await Promise.all(members.map(m=>teamArgs(2,dir,id,m,profiles[m.role],exec,null,members,goal)));
   for (const [i,cmd] of commands.entries()) {
     assert.equal(cmd[cmd.indexOf('--on')+1],'build');
     assert.equal(cmd.at(-1).includes(goal),i===0);
@@ -260,9 +353,9 @@ test('a follow-up goes only to the live manager, never to a blocked manager or a
 test('a running team with a different roster is never silently repurposed', async () => {
   const members=roster(['manager',story.id],initialTypes);
   const current = members.map((m,i)=>({address:`t${i}`,state:'live',cwd:dir,labels:{'octopus.team':id,'octopus.role':m.key,'octopus.roster':JSON.stringify(members.map(p=>[p.key,p.title]))}}));
-  const resumed=await openTeam(0,paths,current,'other',null,read,{},null,members);
+  const resumed=await openTeam(0,paths,current,'other',exec,read,{},null,members);
   assert.equal(resumed.space,'sp'+id);
-  await assert.rejects(openTeam(0,paths,current,'other',null,read,{},null,roster(defaultTeam,initialTypes)),/New team/);
+  await assert.rejects(openTeam(0,paths,current,'other',exec,read,{},null,roster(defaultTeam,initialTypes)),/New team/);
 });
 
 test('exact per-agent model and prompt reach only the selected target; no fallback on mismatch', async () => {
@@ -274,7 +367,7 @@ test('exact per-agent model and prompt reach only the selected target; no fallba
   assert.deepEqual(choice,{agent:'omp',model:'lab/chosen',effort:'low'});
   assert.throws(()=>requireModel(h,{list:[{id:'lab/other',name:'Other',efforts:[]}],open:false},choice),/lab\/chosen is unavailable/);
   assert.throws(()=>requireModel(h,{list:[{id:choice.model,name:'Chosen',efforts:['high']}],open:false},choice),/Chosen does not support low reasoning/);
-  const command = await agentCommand(h,dir,author.id,profile,null,{project,type:author});
+  const command = await agentCommand(h,dir,author.id,profile,exec,{project,type:author,job:id,session:id});
   const job = {id,step:{...step(1,author.id),type:author,profile}};
   const args = launchArgs(job,{id,paths,task:'Write a greeting.'},'Use the door sign.',command);
   for (const [flag,value] of [['--model',choice.model],['--thinking','low'],['--on','studio']]) assert.equal(args[args.indexOf(flag)+1],value);
@@ -329,14 +422,14 @@ test('agent.mjs and plain sessions run with the target machine’s paths', () =>
 test('MCP defaults reach every team member; per-profile opt-out and parallel read-only permissions win',async()=>{
   const h={...hosts[2],mcp:true};
   const members=roster([...defaultTeam,story.id],initialTypes);
-  for (const m of members) {
+  for (const [i,m] of members.entries()) {
     const profile=await baseProfile(h,m.role,true,read,m.type);
-    const command=await agentCommand(h,dir,m.role,profile,null,{teamId:id,members,type:m.type});
-    assert.ok(command.includes('--octopus-mcp=all'));
-    assert.equal(command[command.indexOf('--tools')+1],profile.tools.join(','));
+    const {argv}=await agentCommand(h,dir,m.role,profile,exec,{teamId:id,members,type:m.type,session:'s'+id+i});
+    assert.ok(argv.includes('--octopus-mcp=all'));
+    assert.equal(argv[argv.indexOf('--tools')+1],profile.tools.join(','));
   }
   const profile=customProfile(story);
-  const flags=async(host,p,parallel=false)=>(await agentCommand(host,dir,story.id,p,null,{type:story,parallel})).filter(s=>s.startsWith('--octopus-mcp'));
+  const flags=async(host,p,parallel=false)=>(await agentCommand(host,dir,story.id,p,exec,{type:story,parallel,job:id,session:id})).argv.filter(s=>s.startsWith('--octopus-mcp'));
   assert.deepEqual(await flags(hosts[0],profile),[]);
   assert.deepEqual(await flags(h,{...profile,mcp:false}),[]);
   assert.deepEqual(await flags(hosts[0],{...profile,mcp:true}),['--octopus-mcp=all']);

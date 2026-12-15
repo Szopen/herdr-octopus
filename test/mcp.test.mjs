@@ -194,7 +194,8 @@ function superproject() {
 }
 const touch = (marks, name) => `touch "${marks}/${name}"`;
 // Git refreshes the index entry of a file whose time changed, which runs filters and hooks.
-const statDirty = file => utimesSync(file, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+// git diff saves that refresh, so a later change needs another age: Git may compare seconds only.
+const statDirty = (file, age = 60000) => utimesSync(file, new Date(Date.now() - age), new Date(Date.now() - age));
 async function everyView(cwd) {
   const results = {};
   for (const view of Object.keys(views)) results[view] = await runGit(views[view], cwd).catch(error => `Error: ${error.message}`);
@@ -232,7 +233,7 @@ test('octopus_git keeps the person’s own filters, such as Git LFS, working and
   const store = fresh('store'), home = fresh('home'), global = join(home, '.gitconfig');
   writeFileSync(join(store, 'clean'), `#!/bin/sh\ncat > '${store}/blob'\nprintf 'version https://git-lfs.github.com/spec/v1\\noid sha256:abc\\nsize 26\\n'\n`, { mode: 0o755 });
   writeFileSync(join(store, 'smudge'), `#!/bin/sh\ncat > /dev/null\ncat '${store}/blob'\n`, { mode: 0o755 });
-  // As git lfs install writes it, with required written without a value.
+  // The person's own configuration, with required written without a value.
   writeFileSync(global, `[filter "octolfs"]\n\tclean = '${store}/clean'\n\tsmudge = '${store}/smudge'\n\trequired\n`);
   const plain = (cwd, ...args) => execFileSync('git', args, { cwd, env: { ...setupEnv, GIT_CONFIG_GLOBAL: global }, encoding: 'utf8' });
   const dir = repo();
@@ -249,12 +250,19 @@ test('octopus_git keeps the person’s own filters, such as Git LFS, working and
   // The repository redefines the person's driver: the person's own programs run, never its.
   const marks = fresh('marks');
   git(dir, 'config', 'filter.octolfs.clean', `${touch(marks, 'clean')}; cat`);
-  git(dir, 'config', 'filter.octolfs.process', touch(marks, 'process'));
+  git(dir, 'config', 'filter.octolfs.smudge', `${touch(marks, 'smudge')}; cat`);
   git(dir, 'config', 'filter.octolfs.required', 'false');
-  statDirty(join(dir, 'asset.bin'));
+  statDirty(join(dir, 'asset.bin'), 120000);
   const redefined = await asPerson(home, () => everyView(dir));
   assert.equal(redefined.status, '## main\n');
   assert.equal(redefined.diff, '');
+  // Git prefers a process program, even an empty one, to the person's clean and smudge. That driver
+  // cannot run, so it is not required either, and the views still read.
+  git(dir, 'config', 'filter.octolfs.process', touch(marks, 'process'));
+  statDirty(join(dir, 'asset.bin'), 180000);
+  const replaced = await asPerson(home, () => everyView(dir));
+  assert.equal(replaced.status, '## main\n M asset.bin\n');
+  assert.match(replaced.diff, /^-version https:\/\/git-lfs\.github\.com\/spec\/v1\n[\s\S]*^\+asset line 1$/m);
   assert.deepEqual(readdirSync(marks), []);
 });
 

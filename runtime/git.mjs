@@ -111,9 +111,15 @@ export async function runGit(args, cwd) {
   const filtersIn = async scope => entries(await lookup(['config', '-z', ...scope, '--get-regexp', filters]));
   const all = await filtersIn([]);
   const person = new Map(all.length ? [...await filtersIn(['--system', '--includes']), ...await filtersIn(['--global', '--includes'])] : []);
-  const switches = [...new Set(all.map(([key]) => key))].flatMap(key => {
+  const keys = [...new Set(all.map(([key]) => key))];
+  const driver = key => key.slice(0, key.lastIndexOf('.'));
+  // A driver with a program switched off may not run at all (Git prefers even an empty process
+  // to clean and smudge), so it is not required either: every view still reads.
+  const off = new Set(keys.filter(key => !key.endsWith('.required') && !person.has(key)).map(driver));
+  const switches = keys.flatMap(key => {
     // -c splits at the first '=', so such a name cannot be switched off.
     if (key.includes('=')) throw new Error(`Octopus cannot read Git here: the filter ${key} cannot be switched off.`);
+    if (key.endsWith('.required') && off.has(driver(key))) return ['-c', `${key}=false`];
     if (person.has(key)) return ['-c', person.get(key) === null ? key : `${key}=${person.get(key)}`];
     return ['-c', `${key}=${key.endsWith('.required') ? 'false' : ''}`];
   });

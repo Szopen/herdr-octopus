@@ -43,6 +43,34 @@ test('live nodes take the agent from the octopus.agent label, otherwise from Her
   assert.deepEqual(g.independent.map(n=>[n.address,n.agent]),[['t3','Codex CLI'],['t4','gemini']]);
 });
 
+test('an unlabelled flow terminal matched to its job by name shows the planned agent, not Herdr’s program name', () => {
+  const plan = {host:0,role:'plan',note:'',parallel:false,profile:{agent:'claude',model:'opus',effort:''}};
+  const test = {host:0,role:'test',note:'',parallel:false};
+  const jobs = [{id:'a12345678',step:plan,address:'t1'},{id:'c12345678',step:test,address:'t2'}];
+  const run = {id:'b12345678',name:'Run',task:'Check the change.',steps:[plan,test],rounds:[[jobs[0]],[jobs[1]]],
+    defaults:[{agent:'omp',model:'lab/fast',effort:''},{agent:'omp',model:'lab/fast',effort:''}]};
+  // A compact core snapshot has no labels; Herdr names the programs Node.js and omp.
+  const terminals = [{state:'live',address:'t1',name:'oct-'+jobs[0].id,status:'working',program:{key:'node',name:'Node.js'}},
+    {state:'live',address:'t2',name:'oct-'+jobs[1].id,status:'idle'}];
+  const agents = [{address:'t2',status:'idle',tab_name:'1',tab_index:1,program:{key:'omp',name:'omp'}}];
+  const flow = snapshot(hosts,[run],terminals,agents,[]).flows[0];
+  assert.deepEqual(flow.columns.flat().map(n=>[n.address,n.state,n.agent]),[['t1','working','Claude Code'],['t2','idle','OMP']]);
+  // The terminal's own label still wins over the plan.
+  terminals[0].labels = {'octopus.job':jobs[0].id,'octopus.agent':'omp'};
+  assert.equal(snapshot(hosts,[run],terminals,agents,[]).flows[0].columns[0][0].agent,'OMP');
+});
+
+test('an independent terminal is named by its label, else by Herdr’s program name', () => {
+  const terminals = [
+    {state:'live',address:'t5',name:'claude',status:'idle',program:{key:'claude',name:'Claude Code'}},
+    {state:'live',address:'t6',name:'notes',status:'idle',program:{key:'node',name:'Node.js'},labels:{'octopus.agent':'omp'}},
+  ];
+  const agents = [{address:'t5',status:'idle',space_name:'notes',tab_name:'1',tab_index:1,program:{key:'claude',name:'Claude Code'}}];
+  const g = snapshot(hosts,[],terminals,agents,[]);
+  assert.deepEqual(g.independent.map(n=>[n.address,n.agent]),[['t5','Claude Code'],['t6','OMP']]);
+  assert.deepEqual(g.flows,[]);
+});
+
 test('planned steps take the agent from a profile with a model, then the frozen defaults, then the machine', () => {
   const draft = {id:'draft',name:'Draft',steps,rounds:[]};
   const planned = snapshot(hosts,[],[],[],[],draft).preview;

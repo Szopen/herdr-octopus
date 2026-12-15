@@ -202,6 +202,16 @@ export function settings(opts, info, localHC = info.hc, sys = system) {
   if (opts.agent && !bins[opts.agent]) {
     throw new Error(`${title}: ${agents[opts.agent].title} is not installed. Install it or pass --${opts.agent} with its absolute path.`);
   }
+  const found = Object.keys(bins);
+  if (!found.length) {
+    throw new Error(`${title}: no supported agent found. Install ${agentIds.map(id => agents[id].title).join(' or ')}, or pass ${agentIds.map(id => `--${id}`).join(' or ')}.`);
+  }
+  const flag = opts.on ? `--remote ${opts.on} --agent` : '--agent';
+  // The --agent value, otherwise OMP when found, otherwise the only agent found. Versions do not change this choice.
+  const agent = opts.agent ?? (bins.omp ? 'omp' : found.length === 1 ? found[0] : null);
+  if (!agent) {
+    throw new Error(`${title}: found ${found.map(id => `${agents[id].title} at ${bins[id]}`).join(', ')}. Pass ${flag} with one of ${found.join(', ')} to choose the default agent.`);
+  }
   const config = platform === 'win32' ? (info.appdata || `${home}/AppData/Roaming`) :
     (path.posix.isAbsolute(info.xdg ?? '') ? info.xdg : `${home}/.config`);
   const templates = file(opts.templates ?? `${config}/herdr-core/templates`, '--templates');
@@ -209,35 +219,42 @@ export function settings(opts, info, localHC = info.hc, sys = system) {
   const launchPath = opts.on ? [...new Set([node, ...Object.values(bins), hc].map(p => path.posix.dirname(p))
     .concat(info.path.split(':').filter(p => p.startsWith('/'))))].join(':') : '';
   const installed = {};
+  const skipped = {};
   for (const [id, bin] of Object.entries(bins)) {
     // The user asked for an agent by naming it with --agent or giving its path; that one must work.
     const asked = id === opts.agent || opts[id] !== undefined;
-    const version = agentVersion({ title, on: opts.on, home, path: launchPath }, id, bin, asked, localHC, sys);
-    if (version) installed[id] = { bin, version };
+    const result = agentVersion({ title, on: opts.on, home, path: launchPath }, id, bin, asked, localHC, sys);
+    if (result.version) installed[id] = { bin, version: result.version };
+    else skipped[id] = result;
   }
-  const found = Object.keys(installed);
-  if (!found.length) {
-    throw new Error(`${title}: no supported agent found. Install ${agentIds.map(id => agents[id].title).join(' or ')}, or pass ${agentIds.map(id => `--${id}`).join(' or ')}.`);
+  // An outdated default must not hand the host to another agent: that would change hosts.json and every template.
+  if (skipped[agent]) {
+    const others = Object.keys(installed);
+    const next = others.length ? `, or pass ${others.map(id => `${flag} ${id}`).join(' or ')} to make ${others.map(id => agents[id].title).join(' or ')} the default agent` :
+      ' and run the installer again';
+    throw new Error(`${title}: ${skipped[agent].problem}. Update ${agents[agent].title}${next}.`);
   }
-  const agent = opts.agent ?? (installed.omp ? 'omp' : found[0]);
+  for (const { problem, old } of Object.values(skipped)) {
+    sys.warn(old ? `${title}: ${problem} and will not be offered. Update it and run the installer again.` : `${title}: ${problem}; it will not be offered.`);
+  }
   const host = { title, on: opts.on, home, ...(installed.omp && { omp: installed.omp.bin }), hc, node, templates, root, path: launchPath,
     agent, agents: installed, model: '', effort: '', platform };
   selectModel(opts, host, localHC, sys);
   return host;
 }
 
-// The version, or null for an agent that was only found on PATH and is outdated or unreadable: it is left out with a warning.
+// { version } for an agent that passes its check. An agent the user asked for must pass. Any other agent that is
+// outdated or unreadable gets { problem, old }, and settings() decides whether that stops the install.
 function agentVersion(host, id, bin, asked, localHC, sys) {
   const { title, min } = agents[id];
   let output = '';
-  try { output = runOn(host, localHC, sys, bin, ['--version'], `Reading the ${title} version`); }
+  try { output = runOn(host, localHC, sys, bin, ['--version'], `Reading the ${title} version from ${bin}`); }
   catch (error) { if (asked) throw error; }
   const version = parseVersion(output);
-  if (version && compareVersions(version, min) >= 0) return version;
-  if (asked) throw new Error(version ? `${host.title}: ${title} ${version} is older than ${min}.` : `${host.title}: cannot read the ${title} version.`);
-  sys.warn(version ? `${host.title}: ${title} ${version} is older than ${min} and will not be offered. Update it and run the installer again.` :
-    `${host.title}: cannot read the ${title} version; it will not be offered.`);
-  return null;
+  if (version && compareVersions(version, min) >= 0) return { version };
+  const problem = version ? `${title} ${version} at ${bin} is older than ${min}` : `cannot read the ${title} version from ${bin}`;
+  if (asked) throw new Error(`${host.title}: ${problem}. Update ${title} and run the installer again.`);
+  return { problem, old: Boolean(version) };
 }
 
 function projectEntries(opts, host, index) {

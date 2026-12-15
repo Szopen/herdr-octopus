@@ -7,7 +7,8 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as install from '../install.mjs';
 import { adapters } from '../runtime/agents/index.mjs';
-import { roles } from '../runtime/roles.mjs';
+import { agentIds, agents } from '../runtime/agents/meta.mjs';
+import { roleIds, roles } from '../runtime/roles.mjs';
 
 // A namespace import: a function that a later step exports is undefined until then, so only its tests fail.
 const { parseArgs, settings, template, makePlan, applyPlan, localInfo, remoteInfo } = install;
@@ -155,27 +156,81 @@ test('the default agent is the --agent value, else OMP, else the only agent foun
 
 test('an agent the user asked for must pass its version check', () => {
   const old = () => machine({ claude: '2.0.76' });
-  assert.throws(() => local(['--claude', bins.claude], undefined, old()), { message: 'Local: Claude Code 2.0.76 is older than 2.1.112.' });
-  assert.throws(() => local(['--agent', 'claude', '--model', 'sonnet'], undefined, old()), { message: 'Local: Claude Code 2.0.76 is older than 2.1.112.' });
+  const tooOld = { message: `Local: Claude Code 2.0.76 at ${bins.claude} is older than 2.1.112. Update Claude Code and run the installer again.` };
+  assert.throws(() => local(['--claude', bins.claude], undefined, old()), tooOld);
+  assert.throws(() => local(['--agent', 'claude', '--model', 'sonnet'], undefined, old()), tooOld);
   assert.throws(() => local(['--agent', 'claude', '--model', 'sonnet'], undefined, machine({ claude: 'unknown' })),
-    { message: 'Local: cannot read the Claude Code version.' });
-  assert.throws(() => local(['--omp', bins.omp], undefined, machine({ omp: '18.2.0' })), { message: 'Local: OMP 18.2.0 is older than 19.0.0.' });
+    { message: `Local: cannot read the Claude Code version from ${bins.claude}. Update Claude Code and run the installer again.` });
+  assert.throws(() => local(['--omp', bins.omp], undefined, machine({ omp: '18.2.0' })),
+    { message: `Local: OMP 18.2.0 at ${bins.omp} is older than 19.0.0. Update OMP and run the installer again.` });
+  // A failing --version keeps its own error, which names the executable.
+  const failing = machine({ claude: null });
+  failing.invoke = (bin, args, { label }) => { throw new Error(`${label}: exit 1`); };
+  assert.throws(() => local(['--claude', bins.claude], undefined, failing),
+    { message: `Reading the Claude Code version from ${bins.claude}: exit 1` });
 });
 
 test('an agent only found on PATH is left out with a warning when its version is too old or unreadable', () => {
   const old = machine({ claude: '2.0.76' });
   const host = local([], undefined, old);
   assert.deepEqual([host.agent, host.agents], ['omp', { omp: { bin: bins.omp, version: '19.6.1' } }]);
-  assert.deepEqual(old.warnings, ['Local: Claude Code 2.0.76 is older than 2.1.112 and will not be offered. Update it and run the installer again.']);
+  assert.deepEqual(old.warnings, [`Local: Claude Code 2.0.76 at ${bins.claude} is older than 2.1.112 and will not be offered. Update it and run the installer again.`]);
   for (const claude of ['unknown', null]) {
     const sys = machine({ claude });
     assert.deepEqual(Object.keys(local([], undefined, sys).agents), ['omp']);
-    assert.deepEqual(sys.warnings, ['Local: cannot read the Claude Code version; it will not be offered.']);
+    assert.deepEqual(sys.warnings, [`Local: cannot read the Claude Code version from ${bins.claude}; it will not be offered.`]);
   }
-  const alone = machine({ omp: '18.2.0' });
-  assert.throws(() => local([], { omp: bins.omp }, alone),
-    { message: 'Local: no supported agent found. Install OMP or Claude Code, or pass --omp or --claude.' });
-  assert.deepEqual(alone.warnings, ['Local: OMP 18.2.0 is older than 19.0.0 and will not be offered. Update it and run the installer again.']);
+  // With --agent claude, OMP is no longer the preferred agent, so an outdated OMP only warns.
+  const flipped = machine({ omp: '18.2.0' });
+  const claude = local(['--agent', 'claude', '--model', 'sonnet'], undefined, flipped);
+  assert.deepEqual([claude.agent, Object.keys(claude.agents), claude.omp], ['claude', ['claude'], undefined]);
+  assert.deepEqual(flipped.warnings, [`Local: OMP 18.2.0 at ${bins.omp} is older than 19.0.0 and will not be offered. Update it and run the installer again.`]);
+});
+
+test('an outdated or unreadable OMP stops the install instead of making Claude Code the default', () => {
+  const studio = args => settings(parseArgs(['--remote', 'studio', ...args]).hosts[1], info(), bins.hc, machine({ omp: '18.2.0' }));
+  for (const args of [[], ['--model', 'sonnet'], ['--claude', bins.claude, '--model', 'sonnet']]) {
+    const sys = machine({ omp: '18.2.0' });
+    assert.throws(() => local(args, undefined, sys),
+      { message: `Local: OMP 18.2.0 at ${bins.omp} is older than 19.0.0. Update OMP, or pass --agent claude to make Claude Code the default agent.` });
+    assert.deepEqual(sys.warnings, []);
+    // Nothing runs after the version checks: no model is read and no default is chosen.
+    assert.deepEqual(sys.calls.map(call => call.argv.at(-1)), ['--version', '--version']);
+  }
+  assert.throws(() => studio(['--model', 'sonnet']),
+    { message: `studio: OMP 18.2.0 at ${bins.omp} is older than 19.0.0. Update OMP, or pass --remote studio --agent claude to make Claude Code the default agent.` });
+  assert.throws(() => local([], undefined, machine({ omp: null })),
+    { message: `Local: cannot read the OMP version from ${bins.omp}. Update OMP, or pass --agent claude to make Claude Code the default agent.` });
+  // Without another usable agent there is nothing to switch to.
+  for (const found of [{ omp: bins.omp }, undefined]) {
+    const sys = machine({ omp: '18.2.0', claude: '2.0.76' });
+    assert.throws(() => local([], found, sys),
+      { message: `Local: OMP 18.2.0 at ${bins.omp} is older than 19.0.0. Update OMP and run the installer again.` });
+    assert.deepEqual(sys.warnings, []);
+  }
+  const alone = machine({ claude: '2.0.76' });
+  assert.throws(() => local(['--model', 'sonnet'], { claude: bins.claude }, alone),
+    { message: `Local: Claude Code 2.0.76 at ${bins.claude} is older than 2.1.112. Update Claude Code and run the installer again.` });
+});
+
+test('several agents without OMP stop and ask for --agent', () => {
+  // Only two agents exist today. Register a third for this test so the rule can be reached.
+  agents.codex = { ...agents.claude, id: 'codex', title: 'Codex', bin: 'codex' };
+  agentIds.push('codex');
+  try {
+    const found = { claude: bins.claude, codex: '/opt/bin/codex' };
+    const sys = machine();
+    assert.throws(() => local(['--model', 'sonnet'], found, sys),
+      { message: 'Local: found Claude Code at /opt/bin/claude, Codex at /opt/bin/codex. Pass --agent with one of claude, codex to choose the default agent.' });
+    assert.deepEqual(sys.calls, []);
+    assert.throws(() => settings(parseArgs(['--remote', 'studio']).hosts[1], info(found), bins.hc, machine()),
+      { message: 'studio: found Claude Code at /opt/bin/claude, Codex at /opt/bin/codex. Pass --remote studio --agent with one of claude, codex to choose the default agent.' });
+    assert.equal(local(['--agent', 'claude', '--model', 'sonnet'], found).agent, 'claude');
+    assert.equal(local([], { ...found, omp: bins.omp }).agent, 'omp');
+  } finally {
+    delete agents.codex;
+    agentIds.splice(agentIds.indexOf('codex'), 1);
+  }
 });
 
 test('Claude Code needs an explicit model and an effort level it knows', () => {

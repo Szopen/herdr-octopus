@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { agents, agentIds, agentOf, agentTitle, normalizeTools, validModel, validEffort, parseVersion, compareVersions } from '../runtime/agents/meta.mjs';
+
+const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+test('meta.mjs imports nothing, so the installer can copy it into each mod', () => {
+  assert.doesNotMatch(source('../runtime/agents/meta.mjs'), /^\s*import\b|\bimport\(|\brequire\(/m);
+});
+
+test('the registry lists OMP and Claude Code and rejects any other agent', () => {
+  assert.deepEqual(agentIds, ['omp', 'claude']);
+  for (const id of agentIds) assert.equal(agentOf(id), agents[id]);
+  assert.deepEqual(agentIds.map(id => agents[id].id), agentIds);
+  for (const id of ['codex', 'toString', '', undefined]) assert.throws(() => agentOf(id), { message: `Unknown agent: ${id}` });
+  assert.equal(agentTitle('omp'), 'OMP');
+  assert.equal(agentTitle('claude'), 'Claude Code');
+  assert.equal(agentTitle('gemini'), 'gemini');
+  assert.deepEqual(agents.omp.tools, ['read', 'grep', 'glob', 'octopus_git', 'todo', 'ask', 'web_search', 'team', 'lsp', 'edit', 'write', 'bash', 'ast_edit']);
+  assert.deepEqual(agents.claude.tools, agents.omp.tools.filter(key => key !== 'ast_edit'));
+  assert.deepEqual(agents.claude.mcp, ['off', 'all']);
+  assert.deepEqual(agents.claude.skills, ['auto', 'none']);
+  assert.equal(agents.omp.efforts, null);
+  assert.equal(agents.claude.openModels, true);
+});
+
+test('plain launch arguments use each agent’s own effort flag', () => {
+  assert.deepEqual(agents.omp.plain({ model: 'lab/fast', effort: 'high' }), ['--model', 'lab/fast', '--thinking', 'high']);
+  assert.deepEqual(agents.omp.plain({ model: 'lab/fast', effort: '' }), ['--model', 'lab/fast']);
+  assert.deepEqual(agents.claude.plain({ model: 'opus', effort: 'xhigh' }), ['--model', 'opus', '--effort', 'xhigh']);
+  assert.deepEqual(agents.claude.plain({ model: 'opus' }), ['--model', 'opus']);
+});
+
+test('tools the agent lacks are dropped without reordering the rest', () => {
+  assert.deepEqual(normalizeTools('claude', ['bash', 'ast_edit', 'read', 'team']), ['bash', 'read', 'team']);
+  assert.deepEqual(normalizeTools('omp', ['ast_edit', 'read']), ['ast_edit', 'read']);
+  assert.deepEqual(normalizeTools('claude', ['shell', 'read']), ['read']);
+  assert.throws(() => normalizeTools('codex', ['read']), /Unknown agent: codex/);
+});
+
+test('model IDs follow each agent’s pattern and must be strings', () => {
+  for (const model of ['lab/fast', 'openai/gpt-5.1-codex', 'anthropic/claude-opus-4-1']) assert.equal(validModel('omp', model), true, model);
+  for (const model of ['fast', 'lab/', '/fast', 'lab/fa st', 'lab/a,b', '', undefined]) assert.equal(validModel('omp', model), false, String(model));
+  for (const model of ['opus', 'claude-fable-5-2', 'sonnet[1m]', 'claude-opus-4.1', 'a'.repeat(80)]) assert.equal(validModel('claude', model), true, model);
+  for (const model of ['-opus', 'opus 4', 'lab/opus', 'a'.repeat(81), '', 42, null]) assert.equal(validModel('claude', model), false, String(model));
+  assert.throws(() => validModel('codex', 'x'), /Unknown agent/);
+});
+
+test('an effort is checked against the model’s list, then the agent’s list, or accepted when neither exists', () => {
+  assert.equal(validEffort('omp', ''), true);
+  assert.equal(validEffort('claude', ''), true);
+  assert.equal(validEffort('omp', 'high'), true);
+  assert.equal(validEffort('omp', 'high', ['low', 'high']), true);
+  assert.equal(validEffort('omp', 'xhigh', ['low', 'high']), false);
+  assert.equal(validEffort('omp', 'auto', ['low']), true);
+  assert.equal(validEffort('omp', 'auto', []), true);
+  assert.equal(validEffort('claude', 'auto'), false);
+  assert.equal(validEffort('claude', 'max'), true);
+  assert.equal(validEffort('claude', 'ultra'), false);
+  assert.equal(validEffort('claude', 'max', ['low', 'medium']), false);
+  assert.equal(validEffort('claude', 'medium', null), true);
+  assert.equal(validEffort('claude', 'ultra', null), false);
+  assert.equal(validEffort('omp', undefined), false);
+  assert.equal(validEffort('claude', 3), false);
+});
+
+test('versions are read from free text and compared numerically', () => {
+  assert.equal(parseVersion('2.1.325 (Claude Code)'), '2.1.325');
+  assert.equal(parseVersion('omp/19.6.1 darwin-arm64 node-v24.6.0\n'), '19.6.1');
+  assert.equal(parseVersion('v19.10.0-beta.2'), '19.10.0');
+  for (const text of ['version 2.1', '', undefined, null, 42]) assert.equal(parseVersion(text), null);
+  assert.equal(compareVersions('19.6.1', '19.0.0'), 1);
+  assert.equal(compareVersions('19.10.0', '19.9.0'), 1);
+  assert.equal(compareVersions('2.0.9', '2.1.0'), -1);
+  assert.equal(compareVersions('2.1.0', '2.1.0'), 0);
+  assert.equal(compareVersions('2.1', '2.1.0'), 0);
+  assert.equal(compareVersions('2.1.0.1', '2.1.0'), 1);
+});

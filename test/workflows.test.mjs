@@ -178,6 +178,28 @@ test('a profile is validated against the agent its launch resolves, not the one 
   assert.equal(buildSpec(hosts[0],dir,author.id,q,{type:author,project:omp,session:id}).agent,'omp');
 });
 
+test('approval on every tool with MCP on is refused when saved or checked if the agent cannot ask before MCP tools', async () => {
+  const ask = {...customProfile(author),approval:'always-ask'}, on = {...hosts[0],mcp:true};
+  const refusal = 'Claude Code cannot ask for approval on tools from your own MCP servers. Switch MCP access off or choose approval for writes.';
+  assert.throws(()=>validateProfile({...ask,mcp:true},author.id,false,'claude'),{message:refusal});
+  assert.throws(()=>validateProfile(ask,author.id,false,'claude',on),{message:refusal});
+  validateProfile(ask,author.id,false,'claude',hosts[0]);
+  validateProfile({...ask,mcp:false},author.id,false,'claude',on);
+  validateProfile({...ask,mcp:true},author.id,false,'omp',on);
+  const claude = {...ask,agent:'claude',model:'sonnet'}, flow = profile => [{...step(0,author.id),type:author,profile}];
+  assert.throws(()=>validate(flow({...claude,mcp:true})),{message:refusal});
+  try {
+    hosts[0].mcp = true;
+    assert.throws(()=>validate(flow(claude)),{message:refusal});
+    // The agent's fact decides, not its ID.
+    agents.claude.askCoversMcp = true;
+    validate(flow(claude));
+  } finally { delete hosts[0].mcp; agents.claude.askCoversMcp = false; }
+  // The same sentence as the runtime's refusal at launch.
+  const spec = {...buildSpec(hosts[0],dir,author.id,{...claude,approval:'write',mcp:true},{type:author,job:id,session:id}),approval:'always-ask'};
+  await assert.rejects(runtimeMain(['prepare',JSON.stringify(spec)],{base:runtime,config:{hosts:[hosts[0]]},run}),{message:refusal});
+});
+
 test('manager sees only active peers and initial tasks require approval before starting any agent', async () => {
   const members=roster(['manager',story.id,author.id],[story,author]);
   const manager = await baseProfile(hosts[0],'manager',true,read);

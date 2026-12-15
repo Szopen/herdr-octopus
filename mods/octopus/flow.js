@@ -60,7 +60,7 @@ export function validate(steps, team = false, defaults = []) {
       if (!hosts[s.host] || !validRole(s)) throw new Error('Unknown machine or agent type.');
       if (s.note.length > 1600) throw new Error('Keep step instructions under 1,601 characters.');
       // The project default decides the agent. Until it is known, check the profile's own agent or OMP.
-      if (s.profile) validateProfile(s.profile,s.role,team,defaults[s.host] ? selection(hosts[s.host],s.profile,defaults[s.host]).agent : undefined);
+      if (s.profile) validateProfile(s.profile,s.role,team,defaults[s.host] ? selection(hosts[s.host],s.profile,defaults[s.host]).agent : undefined,hosts[s.host]);
     }
   }
 }

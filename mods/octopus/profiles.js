@@ -27,7 +27,8 @@ export async function catalog(h, cwd, exec) {
 const chosenSkills = p => p.mode === 'none' || (p.agent === undefined && p.mode !== 'pick') ? [] : p.skills;
 // Never weaken a profile silently: a setting the agent cannot enforce is an error.
 // agent: the one selection() resolves for the launch. A profile's agent without a model is not it.
-export function validateProfile(p, role, team, agent = p.agent || 'omp') {
+// h: the machine, whose MCP default applies when the profile does not choose.
+export function validateProfile(p, role, team, agent = p.agent || 'omp', h = null) {
   const id = agent, a = agentOf(id);
   if (!p.system.trim() || p.system.length > 6000 || p.first.length > 3000) throw new Error('Role instructions must be 1 to 6,000 characters. The initial message is limited to 3,000 characters.');
   if (p.model && !validModel(id,p.model)) throw new Error(a.openModels ? 'Choose a model or enter its exact ID.' : 'Choose a provider and model from the list.');
@@ -35,6 +36,10 @@ export function validateProfile(p, role, team, agent = p.agent || 'omp') {
   if (!a.approvals.includes(p.approval)) throw new Error(`${a.title} cannot ask for approval on every tool.`);
   if (p.mcp !== undefined && typeof p.mcp !== 'boolean') throw new Error('Invalid MCP access setting.');
   if (p.mcp && !a.mcp.includes('all')) throw new Error(`${a.title} cannot use MCP servers. Switch MCP access off.`);
+  // The runtime refuses this at launch; say it when the profile is saved or the flow is checked.
+  if (p.approval === 'always-ask' && (p.mcp ?? h?.mcp) && !a.askCoversMcp) {
+    throw new Error(`${a.title} cannot ask for approval on tools from your own MCP servers. Switch MCP access off or choose approval for writes.`);
+  }
   const allowed = availableTools(role,team,id), bad = p.tools.find(k=>!allowed.includes(k));
   if (bad && toolNames[bad] && !a.tools.includes(bad)) throw new Error(`${a.title} has no ${bad} tool.`);
   if (!p.tools.length || bad) throw new Error('Select at least one tool available to this role.');
@@ -46,7 +51,7 @@ export function validateProfile(p, role, team, agent = p.agent || 'omp') {
 // For OMP the adapter adds the roster lines, so the final prompt is unchanged.
 export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = [],parallel,job,session} = {}) {
   const choice = selection(h,profile,project), a = agentOf(choice.agent);
-  validateProfile(profile,role,Boolean(teamId),choice.agent);
+  validateProfile(profile,role,Boolean(teamId),choice.agent,h);
   if (!validModel(choice.agent,choice.model || '')) throw new Error('Select a model before starting an agent.');
   const peers = members.filter(m=>m.role!=='manager');
   const manage = profile.tools.includes('team') && peers.length>0;

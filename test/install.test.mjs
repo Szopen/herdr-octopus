@@ -452,7 +452,7 @@ test('a remote template starts the agent through /usr/bin/env and the launch PAT
   }
 });
 
-test('a Claude Code host renders Claude Code commands and installs their MCP file once', () => {
+test('a Claude Code host renders Claude Code commands and installs their MCP and settings files once', () => {
   const home = folder();
   const host = settings(parseArgs(['--agent', 'claude', '--model', 'sonnet', '--effort', 'high']).hosts[0], { ...info(), home }, bins.hc, machine());
   const ctx = { node: host.node, runtime: `${home}/.herdr/octopus`, quote };
@@ -464,10 +464,14 @@ test('a Claude Code host renders Claude Code commands and installs their MCP fil
     assert.equal(text, fixture(role).replace(/^command: .*$/m, () => `command: ${quote(bins.claude)} ${tail}`), role);
     for (const file of files) expected.set(file.path, file.text);
   }
-  assert.deepEqual([...expected.keys()], ['static/claude-mcp.json']);
+  assert.deepEqual([...expected.keys()], ['static/claude-mcp.json', 'static/claude-settings.json']);
   const plan = makePlan(host, { hosts: [host], projects: [] }, null, {});
-  const mcp = plan.files.filter(file => file.key === 'runtime/static/claude-mcp.json');
-  assert.deepEqual(mcp, [{ dest: `${ctx.runtime}/static/claude-mcp.json`, key: 'runtime/static/claude-mcp.json', text: expected.get('static/claude-mcp.json') }]);
+  for (const [name, text] of expected) {
+    assert.deepEqual(plan.files.filter(file => file.key === `runtime/${name}`), [{ dest: `${ctx.runtime}/${name}`, key: `runtime/${name}`, text }], name);
+  }
+  const destinations = plan.files.map(file => file.dest);
+  assert.equal(new Set(destinations).size, destinations.length);
+  assert.deepEqual(applyPlan(plan, true, fs, path), { warnings: [] });
 });
 
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs', 'roles.mjs',

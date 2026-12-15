@@ -7,9 +7,9 @@ const builtin = {
   todo: ['TodoWrite', 'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList'],
   web_search: ['WebSearch', 'WebFetch'], ask: ['AskUserQuestion'], lsp: ['LSP'],
 };
-// Tools that change things or reach outside. With approval 'write' the session settings ask
-// before each: command-line settings rank above the project's, and an ask rule beats an
-// allow rule, so a project's own settings cannot remove the prompt.
+// Tools that change things or reach outside. With approval 'write' the session settings, and a
+// template's static settings, ask before each: command-line settings rank above the project's,
+// and an ask rule beats an allow rule, so a project's own settings cannot remove the prompt.
 const gated = ['Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch'];
 // Octopus's own tools come from mcp.mjs, registered as the server "octopus".
 const octopus = { octopus_git: 'mcp__octopus__octopus_git', team: 'mcp__octopus__team' };
@@ -60,16 +60,25 @@ export default {
     return { list, open: true };
   },
   template(role, def, host, { node, runtime, quote }) {
-    const tools = builtins(def.tools, def.context).join(',');
+    const tools = builtins(def.tools, def.context);
     const parts = ['--model', quote(host.model)];
     if (host.effort) parts.push('--effort', quote(host.effort));
-    parts.push('--permission-mode', 'default', '--tools', tools || '""');
+    parts.push('--permission-mode', 'default', '--tools', tools.join(',') || '""');
     if (!host.mcp) parts.push('--strict-mcp-config');
-    if (!def.tools.includes('octopus_git')) return { tail: parts.join(' '), files: [] };
-    // Without --cwd the server reads Git in the session's working folder.
-    const file = 'static/claude-mcp.json';
-    parts.push('--mcp-config', quote(`${runtime}/${file}`), '--allowedTools', octopus.octopus_git);
-    const text = json({ mcpServers: { octopus: { command: node, args: [`${runtime}/mcp.mjs`, '--git'] } } });
-    return { tail: parts.join(' '), files: [{ path: file, text }] };
+    const files = [];
+    if (def.tools.includes('octopus_git')) {
+      // Without --cwd the server reads Git in the session's working folder.
+      const file = 'static/claude-mcp.json';
+      parts.push('--mcp-config', quote(`${runtime}/${file}`), '--allowedTools', octopus.octopus_git);
+      files.push({ path: file, text: json({ mcpServers: { octopus: { command: node, args: [`${runtime}/mcp.mjs`, '--git'] } } }) });
+    }
+    // The approval prompts of prepare's settings for approval 'write'. One file serves every role:
+    // asking before a tool the role does not have changes nothing.
+    if (tools.some(tool => gated.includes(tool))) {
+      const file = 'static/claude-settings.json';
+      parts.push('--settings', quote(`${runtime}/${file}`));
+      files.push({ path: file, text: json({ permissions: { ask: gated } }) });
+    }
+    return { tail: parts.join(' '), files };
   },
 };

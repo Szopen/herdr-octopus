@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import claude from '../runtime/agents/claude.mjs';
+import { agents } from '../runtime/agents/meta.mjs';
 import omp from '../runtime/agents/omp.mjs';
 import { roleIds, roles } from '../runtime/roles.mjs';
 
@@ -228,4 +229,31 @@ test('Claude Code templates: reviewer reads Git through a static MCP file, Secon
   assert.equal(shared.tail, `--model "opus" --permission-mode default --tools Read,Grep,Glob,Skill --mcp-config ${quote(`${runtime}/static/claude-mcp.json`)} --allowedTools mcp__octopus__octopus_git`);
   assert.deepEqual(claude.template('opinion', roles.opinion, { model: 'opus', effort: '' }, tctx),
     { tail: `--model "opus" --permission-mode default --tools ${todo} --strict-mcp-config`, files: [] });
+});
+
+// Templates have no session folder, so one static file asks before every tool a session with approval 'write'
+// asks before. Asking about a tool the role does not have changes nothing.
+test('Claude Code templates keep the approval prompts of roles that change things, even when the project allows them', () => {
+  const tctx = { node: ctx.node, runtime, quote };
+  const mcp = `--mcp-config ${quote(`${runtime}/static/claude-mcp.json`)} --allowedTools mcp__octopus__octopus_git`;
+  const settings = `--settings ${quote(`${runtime}/static/claude-settings.json`)}`;
+  const developer = claude.template('developer', roles.developer, { model: 'fable', effort: 'high' }, tctx);
+  assert.equal(developer.tail, `--model "fable" --effort "high" --permission-mode default ` +
+    `--tools Read,Grep,Glob,Edit,Write,Bash,LSP,${todo},AskUserQuestion,Skill --strict-mcp-config ${mcp} ${settings}`);
+  const lead = claude.template('lead', roles.lead, { model: 'opus', effort: '', mcp: true }, tctx);
+  assert.equal(lead.tail, `--model "opus" --permission-mode default --tools Read,Grep,Glob,Bash,${todo},AskUserQuestion,Skill ${mcp} ${settings}`);
+  for (const result of [developer, lead]) {
+    assert.deepEqual(result.files.map(f => f.path), ['static/claude-mcp.json', 'static/claude-settings.json']);
+  }
+  assert.equal(file(lead, 'static/claude-settings.json').text, file(developer, 'static/claude-settings.json').text);
+  const { ask } = parsed(developer, 'static/claude-settings.json').permissions;
+  assert.deepEqual(parsed(developer, 'static/claude-settings.json'), { permissions: { ask: ['Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch'] } });
+  // The same tools a session asks before when it has every Claude Code tool.
+  const every = claude.prepare(cc('developer', { tools: [...agents.claude.tools] }), ctx);
+  assert.deepEqual([...ask].sort(), [...parsed(every, 'settings.json').permissions.ask].sort());
+  for (const role of ['reviewer', 'opinion']) {
+    const { tail, files } = claude.template(role, roles[role], { model: 'opus', effort: '' }, tctx);
+    assert.ok(!tail.includes('--settings'), role);
+    assert.ok(!files.some(f => f.path === 'static/claude-settings.json'), role);
+  }
 });

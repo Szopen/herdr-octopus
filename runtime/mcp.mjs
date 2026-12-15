@@ -1,19 +1,14 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { coordinator } from './dispatch.mjs';
+import { clip, runGit as guardedGit, views } from './git.mjs';
 
 // Octopus's own tools for agents without OMP extensions. The tool names, arguments
 // and limits match team.ts and bridge.ts, so every agent sees the same team.
-const views = {
-  status: ['status', '--short', '--branch', '--untracked-files=normal'],
-  staged: ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'],
-  diff: ['diff', '--no-ext-diff', '--no-textconv', '--no-color'],
-  log: ['log', '-8', '--no-show-signature', '--oneline', '--no-color'],
-};
 
 function teamTool(team, hc) {
   const roles = [...team.members.keys()];
@@ -57,8 +52,7 @@ function gitTool(cwd, runGit) {
     annotations: { readOnlyHint: true },
     async call({ view }) {
       if (!Object.hasOwn(views, view)) throw new Error('Choose one view: status, staged, diff or log.');
-      const text = runGit(['--no-optional-locks', '-c', 'core.fsmonitor=false', ...views[view]], cwd);
-      return text.length > 30000 ? text.slice(0, 30000) + '\n[truncated]' : text || '(empty)';
+      return clip(await runGit(views[view], cwd));
     },
   };
 }
@@ -141,8 +135,7 @@ function serve(argv) {
     const call = promisify(execFile);
     hc = async (...args) => (await call(executable, args, { windowsHide: true, timeout: 70000, maxBuffer: 2097152 })).stdout;
   }
-  const runGit = (args, dir) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', maxBuffer: 4194304, timeout: 10000, windowsHide: true });
-  const server = createServer({ cwd, git, team, hc, runGit });
+  const server = createServer({ cwd, git, team, hc, runGit: guardedGit });
   // stdout carries protocol messages only; diagnostics go to stderr.
   const send = message => process.stdout.write(JSON.stringify(message) + '\n');
   createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {

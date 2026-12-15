@@ -8,7 +8,7 @@ import { agentIds, agents, compareVersions, parseVersion, validEffort, validMode
 import { roleIds, roles } from './runtime/roles.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
-const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'report.mjs',
+const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs',
   'roles.mjs', 'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {

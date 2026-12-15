@@ -272,7 +272,7 @@ test('a Claude Code host renders Claude Code commands and installs their MCP fil
   assert.deepEqual(mcp, [{ dest: `${ctx.runtime}/static/claude-mcp.json`, key: 'runtime/static/claude-mcp.json', text: expected.get('static/claude-mcp.json') }]);
 });
 
-const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'report.mjs', 'roles.mjs',
+const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs', 'roles.mjs',
   'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs'];
 const repoText = name => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 

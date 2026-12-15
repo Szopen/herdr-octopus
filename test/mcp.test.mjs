@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { spawn, spawnSync } from 'node:child_process';
+import { after, test } from 'node:test';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { clip, gitEnv, runGit, views } from '../runtime/git.mjs';
 import { createServer } from '../runtime/mcp.mjs';
 
 const teamId = '123456789abcdef12345';
@@ -78,7 +81,7 @@ test('team keeps the description and arguments of the OMP extension', async () =
 test('octopus_git runs the read-only Git views of the OMP bridge in the working folder', async () => {
   const calls = [];
   let output = '';
-  const s = server({ runGit: (args, cwd) => { calls.push([args, cwd]); return output; } });
+  const s = server({ runGit: async (args, cwd) => { calls.push([args, cwd]); return output; } });
   const view = async name => (await call(s, 'octopus_git', { view: name })).content[0].text;
   output = ' M README.md\n';
   assert.deepEqual(await call(s, 'octopus_git', { view: 'status' }), { content: [{ type: 'text', text: ' M README.md\n' }] });
@@ -88,13 +91,19 @@ test('octopus_git runs the read-only Git views of the OMP bridge in the working 
   assert.equal(await view('diff'), output);
   output = 'y'.repeat(30001);
   assert.equal(await view('staged'), 'y'.repeat(30000) + '\n[truncated]');
-  const safe = ['--no-optional-locks', '-c', 'core.fsmonitor=false'];
+  // runGit adds the guard options; the views keep the bridge's arguments.
   assert.deepEqual(calls, [
-    [[...safe, 'status', '--short', '--branch', '--untracked-files=normal'], '/work'],
-    [[...safe, 'log', '-8', '--no-show-signature', '--oneline', '--no-color'], '/work'],
-    [[...safe, 'diff', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
-    [[...safe, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
+    [['status', '--short', '--branch', '--untracked-files=normal'], '/work'],
+    [['log', '-8', '--no-show-signature', '--oneline', '--no-color'], '/work'],
+    [['diff', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
+    [['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
   ]);
+});
+
+test('the Git output cap never leaves half of a surrogate pair', () => {
+  assert.equal(clip('z'.repeat(29999) + '😀tail'), 'z'.repeat(29999) + '\n[truncated]');
+  assert.equal(clip('z'.repeat(29998) + '😀tail'), 'z'.repeat(29998) + '😀\n[truncated]');
+  assert.equal(clip(''), '(empty)');
 });
 
 test('team calls reach Herdr Core through the shared coordinator', async () => {
@@ -130,6 +139,165 @@ test('unknown tools and methods are protocol errors; notifications get no answer
   for (const message of [null, [], 'ping', { jsonrpc: '2.0', id: 9 }]) {
     assert.deepEqual((await s.handle(message)).error, { code: -32600, message: 'Invalid request' });
   }
+});
+
+// Hostile repositories. octopus_git is pre-approved, so a read-only agent can point it at any
+// folder it can write to. A marker file shows whether Git ran a program the repository named.
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'octopus-git-')));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+let made = 0;
+const fresh = prefix => {
+  const dir = join(scratch, `${prefix}${++made}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+// Test repositories are built without the developer's own Git configuration.
+const setupEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: setupEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function repo(dir = fresh('repo')) {
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 'octopus@example.invalid');
+  git(dir, 'config', 'user.name', 'Octopus');
+  writeFileSync(join(dir, 'a.txt'), 'hello\n');
+  git(dir, 'add', 'a.txt');
+  git(dir, 'commit', '-qm', 'init');
+  return dir;
+}
+const touch = (marks, name) => `touch "${marks}/${name}"`;
+// Git refreshes the index entry of a file whose time changed, which runs filters and hooks.
+const statDirty = file => utimesSync(file, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+async function everyView(cwd) {
+  const results = {};
+  for (const view of Object.keys(views)) results[view] = await runGit(views[view], cwd).catch(error => `Error: ${error.message}`);
+  return results;
+}
+
+test('Git runs with no GIT_* variable from the agent and never fetches missing objects', () => {
+  const env = { PATH: '/usr/bin', HOME: '/home/a', GIT_DIR: '/x', Git_Work_Tree: '/y', GIT_CONFIG_PARAMETERS: "'core.hookspath'='/h'", LC_ALL: 'de_DE.UTF-8' };
+  assert.deepEqual(gitEnv(env), { PATH: '/usr/bin', HOME: '/home/a', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' });
+});
+
+test('octopus_git runs no clean, smudge or process filter, and a required filter still reads', async () => {
+  const marks = fresh('marks');
+  const clean = repo();
+  git(clean, 'config', 'filter.lfs.clean', `${touch(marks, 'clean')}; cat`);
+  git(clean, 'config', 'filter.lfs.smudge', `${touch(marks, 'smudge')}; cat`);
+  // Git LFS marks its filter as required, which would fail every view once the filter is blank.
+  git(clean, 'config', 'filter.lfs.required', 'true');
+  writeFileSync(join(clean, '.gitattributes'), '* filter=lfs\n');
+  appendFileSync(join(clean, 'a.txt'), 'changed\n');
+  const results = await everyView(clean);
+  assert.match(results.diff, /^\+changed$/m);
+  assert.match(results.status, /^ M a\.txt$/m);
+  const processed = repo();
+  git(processed, 'config', 'filter.x.process', touch(marks, 'process'));
+  writeFileSync(join(processed, '.gitattributes'), '* filter=x\n');
+  appendFileSync(join(processed, 'a.txt'), 'changed\n');
+  statDirty(join(processed, 'a.txt'));
+  await everyView(processed);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git refuses a filter whose name the command line cannot switch off', async () => {
+  const marks = fresh('marks'), dir = repo();
+  git(dir, 'config', 'filter.a=b.clean', `${touch(marks, 'clean')}; cat`);
+  writeFileSync(join(dir, '.gitattributes'), '* filter=a=b\n');
+  appendFileSync(join(dir, 'a.txt'), 'changed\n');
+  await assert.rejects(runGit(views.diff, dir), { message: 'Octopus cannot read Git here: the filter filter.a=b.clean cannot be switched off.' });
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git runs no hook, not even post-index-change through core.hooksPath', async () => {
+  const marks = fresh('marks'), dir = repo(), hooks = fresh('hooks');
+  writeFileSync(join(dir, '.git/hooks/post-index-change'), `#!/bin/sh\n${touch(marks, 'default')}\n`, { mode: 0o755 });
+  statDirty(join(dir, 'a.txt'));
+  await everyView(dir);
+  const configured = repo();
+  writeFileSync(join(hooks, 'post-index-change'), `#!/bin/sh\n${touch(marks, 'configured')}\n`, { mode: 0o755 });
+  git(configured, 'config', 'core.hooksPath', hooks);
+  statDirty(join(configured, 'a.txt'));
+  await everyView(configured);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git never fetches missing objects, so remote.*.uploadpack cannot run', async () => {
+  const marks = fresh('marks'), source = repo();
+  writeFileSync(join(source, 'b.txt'), 'two\n');
+  git(source, 'add', 'b.txt');
+  git(source, 'commit', '-qm', 'two');
+  git(source, 'config', 'uploadpack.allowFilter', 'true');
+  git(source, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const lazy = join(scratch, `lazy${++made}`);
+  git(scratch, 'clone', '-q', '--no-local', '--filter=blob:none', '--no-checkout', `file://${source}`, lazy);
+  git(lazy, 'read-tree', 'HEAD');
+  git(lazy, 'config', 'remote.origin.uploadpack', `sh -c '${touch(marks, 'lazy')}; exec git-upload-pack "$@"' x`);
+  writeFileSync(join(lazy, 'a.txt'), 'x\n');
+  await everyView(lazy);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git refuses a bare-repository layout in an ordinary folder', async () => {
+  const marks = fresh('marks'), bare = fresh('plain');
+  git(bare, 'init', '-q', '--bare', '.');
+  writeFileSync(join(bare, 'a.txt'), 'hello\n');
+  execFileSync('git', ['--git-dir', bare, '--work-tree', bare, 'add', 'a.txt'], { env: setupEnv });
+  git(bare, 'config', 'core.bare', 'false');
+  git(bare, 'config', 'core.worktree', bare);
+  git(bare, 'config', 'core.hooksPath', join(bare, 'hooks'));
+  git(bare, 'config', 'filter.x.clean', `${touch(marks, 'clean')}; cat`);
+  writeFileSync(join(bare, 'info/attributes'), '* filter=x\n');
+  writeFileSync(join(bare, 'hooks/post-index-change'), `#!/bin/sh\n${touch(marks, 'hook')}\n`, { mode: 0o755 });
+  appendFileSync(join(bare, 'a.txt'), 'changed\n');
+  for (const result of Object.values(await everyView(bare))) assert.match(result, /^Error: fatal: cannot use bare repository/);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git refuses a work tree that does not contain the project folder', async () => {
+  const victim = fresh('victim'), dir = repo();
+  writeFileSync(join(victim, 'secret.txt'), 'TOP SECRET\n');
+  writeFileSync(join(dir, 'secret.txt'), '');
+  git(dir, 'add', 'secret.txt');
+  git(dir, 'commit', '-qm', 'secret');
+  git(dir, 'config', 'core.worktree', victim);
+  const message = `Git reports a work tree that does not contain this folder (${victim}). Octopus reads Git only inside it.`;
+  for (const view of Object.keys(views)) await assert.rejects(runGit(views[view], dir), { message });
+  // A project inside a larger repository is fine.
+  const outer = repo();
+  mkdirSync(join(outer, 'app'));
+  assert.equal(await runGit(views.log, join(outer, 'app')).then(text => text.split(' ')[1]), 'init\n');
+});
+
+test('octopus_git takes git only from absolute PATH folders, never from the project', async () => {
+  const marks = fresh('marks'), dir = repo(), bin = join(dir, 'node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n${touch(marks, 'planted')}\necho planted\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = ['node_modules/.bin', '.', saved].join(delimiter);
+  try {
+    assert.match(await runGit(views.status, dir), /^## main$/m);
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+// OMP loads the TypeScript extension itself; Node 22.6 and later can load it without a build step.
+test('the OMP bridge reads Git through the same guarded call', { skip: !process.features.typescript && 'Node cannot load TypeScript' }, async () => {
+  const { default: bridge } = await import('../runtime/bridge.ts');
+  const tools = [];
+  bridge({ registerFlag() {}, registerTool: tool => tools.push(tool), on() {}, zod: { object: shape => shape, enum: values => values } });
+  assert.deepEqual(tools.map(tool => tool.name), ['octopus_git']);
+  const marks = fresh('marks'), dir = repo();
+  git(dir, 'config', 'filter.x.clean', `${touch(marks, 'clean')}; cat`);
+  writeFileSync(join(dir, '.gitattributes'), '* filter=x\n');
+  appendFileSync(join(dir, 'a.txt'), 'changed\n');
+  const run = view => tools[0].execute('call', { view }, undefined, undefined, { cwd: dir });
+  const diff = await run('diff');
+  assert.match(diff.content[0].text, /^\+changed$/m);
+  assert.deepEqual(diff.details, { view: 'diff' });
+  assert.deepEqual(await run('staged'), { content: [{ type: 'text', text: '(empty)' }], details: { view: 'staged' } });
+  assert.deepEqual(readdirSync(marks), []);
 });
 
 // The real script, without a team, so it needs no hosts.json.

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { agents, agentIds, agentOf, agentTitle, normalizeTools, validModel, validEffort, parseVersion, compareVersions } from '../runtime/agents/meta.mjs';
+import { roles, roleIds } from '../runtime/roles.mjs';
 
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -76,4 +77,49 @@ test('versions are read from free text and compared numerically', () => {
   assert.equal(compareVersions('2.1.0', '2.1.0'), 0);
   assert.equal(compareVersions('2.1', '2.1.0'), 0);
   assert.equal(compareVersions('2.1.0.1', '2.1.0'), 1);
+});
+
+// Golden copies of the templates that roles.mjs replaces. Never read templates/ here.
+const fixtures = new URL('fixtures/templates/', import.meta.url);
+function template(role) {
+  const text = readFileSync(new URL(`octopus-${role}.md`, fixtures), 'utf8').replace(/\r\n/g, '\n');
+  const [, head, body] = text.match(/^---\n([\s\S]+?)\n---\n([\s\S]*)$/);
+  const command = head.match(/^command: (.*)$/m)[1];
+  return {
+    description: head.match(/^description: (.*)$/m)[1],
+    tools: command.match(/--tools ([\w,]+)/)[1].split(','),
+    approval: command.includes('--approval-mode write'),
+    context: !command.includes('--no-context-files'),
+    system: body.replace(/\n$/, ''),
+  };
+}
+const builtIn = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', 'opinion', 'lead'];
+
+test('roles.mjs imports nothing and lists the eight built-in roles in order', () => {
+  assert.doesNotMatch(source('../runtime/roles.mjs'), /^\s*import\b|\bimport\(|\brequire\(/m);
+  assert.deepEqual(roleIds, builtIn);
+  assert.deepEqual(readdirSync(fixtures).sort(), builtIn.map(role => `octopus-${role}.md`).sort());
+});
+
+for (const role of builtIn) {
+  test(`the ${role} defaults match its original template field by field`, () => {
+    const expected = template(role);
+    assert.deepEqual(Object.keys(roles[role]), ['description', 'tools', 'approval', 'context', 'system']);
+    for (const field of Object.keys(expected)) assert.deepEqual(roles[role][field], expected[field], field);
+  });
+}
+
+test('only Developer and Lead ask before writing, and only Second Opinion runs without context', () => {
+  assert.deepEqual(roleIds.filter(role => roles[role].approval), ['developer', 'lead']);
+  assert.deepEqual(roleIds.filter(role => !roles[role].context), ['opinion']);
+  for (const role of roleIds) assert.deepEqual(normalizeTools('omp', roles[role].tools), roles[role].tools, role);
+});
+
+test('role defaults are shared, so callers cannot change them', () => {
+  assert.ok(Object.isFrozen(roles));
+  for (const role of roleIds) {
+    assert.ok(Object.isFrozen(roles[role]), role);
+    assert.throws(() => roles[role].tools.push('team'), TypeError);
+  }
+  assert.deepEqual(roles.manager.tools, ['read', 'grep', 'glob', 'octopus_git', 'todo', 'ask']);
 });

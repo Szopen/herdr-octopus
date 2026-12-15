@@ -2,7 +2,7 @@ import { View, div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
 import { agents, checking, closeOverlay, exec, knownAgents, machines, openOverlay, props, run, setShared, shared, spaces, theme } from 'herdr';
 import { hosts, projects } from './hosts.js';
-import { agentTitle } from './agents.js';
+import { agentIds, agentOf, agentTitle } from './agents.js';
 
 const inventory = `const f=require('node:fs'),p=require('node:path'),o=require('node:os');
 const dir=process.argv[1];
@@ -16,10 +16,34 @@ const runtime = (h, ...args) => {
 const leaf = path => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const stateNames = { working: 'Working', blocked: 'Needs input', done: 'Done', idle: 'Idle', error: 'Error' };
 const text = (s, color, px = 12) => div().text_size(px).text_color(color).truncate().child(s);
-function button(id, label, fn, primary = false) {
-  const t = theme();
-  return h_flex().id(id).h(29).px(10).items_center().rounded(7).cursor_pointer().bg(primary ? t.solid : t.raised)
-    .text_color(primary ? t.solid_foreground : t.foreground).hover(s => s.opacity(0.78)).on_click(fn).child(label);
+// fn null: the button only explains, in its tooltip, why it cannot start anything.
+function button(id, label, fn, primary = false, tip = label) {
+  const t = theme(), el = h_flex().id(id).h(29).px(10).items_center().rounded(7).bg(primary ? t.solid : t.raised)
+    .text_color(primary ? t.solid_foreground : t.foreground).tooltip(tip).child(label);
+  return fn ? el.cursor_pointer().hover(s => s.opacity(0.78)).on_click(fn) : el.cursor_not_allowed().opacity(0.45);
+}
+
+// agent.mjs detect's agents, or null for a failed check: a timeout, an error or output from an older runtime.
+export function readDetect(r) {
+  if (r.code) return null;
+  try {
+    const { agents } = JSON.parse(r.stdout);
+    return agents && typeof agents === 'object' && !Array.isArray(agents) ? agents : null;
+  } catch { return null; }
+}
+// Fleet's agent line, one item per agent the install recorded. found: detect's agents; undefined until it
+// answers, when the versions come from hosts.js; null when the check failed. why: what keeps an agent below
+// its minimum version from starting.
+export function agentLine(h, found) {
+  const items = Object.keys(h.agents || {}).map(id => {
+    const title = agentTitle(id), f = found?.[id], below = Boolean(f && !f.ok);
+    const min = f?.min || (agentIds.includes(id) ? agentOf(id).min : '');
+    const why = !below ? '' : f.version ? `${title} ${f.version} on ${h.title} is older than ${min}. Update it and run the Octopus installer again.` :
+      `${title} on ${h.title} did not report its version. Check that it starts, then run the Octopus installer again.`;
+    const text = below ? `${title} ${f.version || 'unavailable'}${min ? ` · needs ${min}+` : ''}` : `${title} ${f?.version || h.agents[id].version || ''}`.trim();
+    return { id, title, text, below, why, bin: f?.bin || h.agents[id].bin || title };
+  });
+  return { items, note: found === null ? 'Run the Octopus installer again to list agents.' : '' };
 }
 
 export default class Fleet extends View {
@@ -33,22 +57,27 @@ export default class Fleet extends View {
     hosts.forEach((h, i) => {
       const info = this.info[i] = {};
       if (!this.online(h)) return;
+      const opts = { on: h.on, timeout: 9000 };
       cx.spawn(async cx => {
         try {
-          const opts = { on: h.on, timeout: 9000 };
-          const [scan, detect, programs] = await Promise.all([exec(h.node, ['-e', inventory, h.root], opts),
-            exec(...runtime(h, 'detect'), { ...opts, timeout: 20000 }), knownAgents({on:h.on})]);
+          // A failed program check only hides the Codex button.
+          const [scan, programs] = await Promise.all([exec(h.node, ['-e', inventory, h.root], opts), knownAgents({on:h.on}).catch(() => [])]);
           info.codex = programs.find(p => p.key === 'codex' && p.installed)?.run;
           if (scan.code) throw new Error(scan.stderr);
           Object.assign(info, JSON.parse(scan.stdout));
-          // A failed version check still leaves the projects usable.
-          if (detect.code) info.check = detect.stderr.trim() || 'Could not check the installed agents.';
-          else info.agents = JSON.parse(detect.stdout).agents;
           if (this.info[i] !== info) return;
           const active = spaces().find(s => s.machine === h.on && s.active);
           const path = this.selected[i] || (active && info.repos.includes(active.folder) && active.folder) || projects.find(p=>p.host===i)?.path || info.repos[0];
           if (path) this.select(i, path, cx);
         } catch (e) { info.error = String(e); }
+        cx.notify();
+      });
+      // The version check can take 20 seconds or fail; the projects and buttons never wait for it.
+      cx.spawn(async cx => {
+        let found = null;
+        try { found = readDetect(await exec(...runtime(h, 'detect'), { ...opts, timeout: 20000 })); } catch { /* found stays null */ }
+        if (this.info[i] !== info) return;
+        info.found = found;
         cx.notify();
       });
     });
@@ -86,17 +115,14 @@ export default class Fleet extends View {
     const blocked = list.filter(a => a.status === 'blocked').length;
     const sub = info.error || (info.repos ? `${info.free}/${info.total} GB free` : 'Refresh to load details');
     // Versions come from agent.mjs detect; until it answers, from the install record in hosts.js.
-    const installed = Object.keys(h.agents || {}).map(id => {
-      const found = info.agents?.[id], title = agentTitle(id);
-      const line = found && !found.ok ? `${title} ${found.version || 'unavailable'} · needs ${found.min}+` : `${title} ${found?.version || h.agents[id].version || ''}`;
-      return text(line.trim(), found && !found.ok ? t.blocked : t.muted, 11.5).tooltip(found?.bin || h.agents[id].bin || title);
-    });
+    const line = agentLine(h, info.found), project = path ? leaf(path) : '';
+    const installed = line.items.map(a => text(a.text, a.below ? t.blocked : t.muted, 11.5).tooltip(a.why || a.bin));
     return v_flex().flex_1().min_w(0).h_full().bg(t.background).border_1().border_color(t.border).rounded(12).p(13).gap(9)
       .child(h_flex().items_center().gap(7).child(div().size(8).rounded(4).bg(online ? t.done : t.blocked))
         .child(div().flex_1().truncate().font_semibold().text_size(15).child(h.title)).child(text(h.platform, t.muted)))
       .child(text(online ? sub : h.on ? 'Offline · hc machine login ' + h.on : 'Herdr Core offline', online && !info.error ? t.muted : t.blocked, 11.5))
       .child(h_flex().items_center().gap(10).flex_wrap().child(text('INSTALLED', t.dim, 11)).children(installed)
-        .when(Boolean(info.check), el => el.child(text(info.check, t.blocked, 11.5).tooltip(info.check))))
+        .when(Boolean(line.note), el => el.child(text(line.note, t.blocked, 11.5).tooltip(line.note))))
       .child(h_flex().items_center().justify_between().child(text(`AGENTS   ${list.length}`, t.dim, 11))
         .child(text(blocked ? `${blocked} need input` : `${list.filter(a => a.status === 'working').length} working`, blocked ? t.blocked : t.muted, 11.5)))
       .child(v_flex().id(`agents${i}`).h(125).flex_shrink_0().overflow_y_scrollbar().gap(3)
@@ -113,12 +139,13 @@ export default class Fleet extends View {
           .child(text(leaf(p), p === path ? t.accent : t.foreground)))))
       .when(Boolean(path && online), el => el.child(v_flex().gap(5).p(9).rounded(7).bg(t.surface)
         .child(div().font_medium().truncate().tooltip(path).child(leaf(path))).child(text(info.git || '', t.muted, 11)))
-        .child(h_flex().gap(6).flex_wrap().children(Object.keys(h.agents || {}).map(id => button(`launch-${id}-${i}`, agentTitle(id) + '…', () => {
-          setShared('octopus.paths',this.selected); setShared('octopus.fromFleet',{host:i,launch:id}); this.switchTo('octopus');
-        }, id === h.agent)))
-          .child(button(`sh${i}`, 'Terminal', () => this.start(i)))
-          .child(button(`team${i}`, 'Team', () => { setShared('octopus.paths', this.selected); setShared('octopus.fromFleet', {host:i}); this.switchTo('octopus'); }))
-          .when(Boolean(info.codex), el => el.child(button(`codex${i}`, 'Codex', () => this.start(i,info.codex))))));
+        .child(h_flex().gap(6).flex_wrap().children(line.items.map(a => button(`launch-${a.id}-${i}`, a.title + '…', a.below ? null : () => {
+          setShared('octopus.paths',this.selected); setShared('octopus.fromFleet',{host:i,launch:a.id}); this.switchTo('octopus');
+        }, a.id === h.agent && !a.below, a.why || `Start ${a.title} in ${project}. You choose its model first.`)))
+          .child(button(`sh${i}`, 'Terminal', () => this.start(i), false, `Open a shell in ${project}`))
+          .child(button(`team${i}`, 'Team', () => { setShared('octopus.paths', this.selected); setShared('octopus.fromFleet', {host:i}); this.switchTo('octopus'); },
+            false, `Open Octopus with the project team for ${project}`))
+          .when(Boolean(info.codex), el => el.child(button(`codex${i}`, 'Codex', () => this.start(i,info.codex), false, `Start Codex in ${project}`)))));
   }
   render() {
     const t = theme(), live = agents();

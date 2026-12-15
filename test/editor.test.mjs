@@ -188,6 +188,31 @@ test('a profile saved before agents existed opens without the skills its launch 
   assert.deepEqual(profiles.openProfile({system:'x',first:'',mode:'none'}),{system:'x',first:'',mode:'none',tools:[],skills:[]});
 });
 
+test('Fleet’s agent line shows versions, marks an agent below its minimum and asks for a reinstall when the check fails', () => {
+  const {agentLine} = fleetMod, h = {title:'studio',agents:{omp:{bin:'/opt/omp',version:'19.6.1'},claude:{bin:'/opt/claude',version:'2.1.325'}}};
+  const rows = line => line.items.map(a => [a.text,a.below]);
+  assert.deepEqual(rows(agentLine(h,undefined)),[['OMP 19.6.1',false],['Claude Code 2.1.325',false]]);
+  const found = {omp:{bin:'/opt/omp',version:'19.7.0',min:'19.0.0',ok:true},claude:{bin:'/opt/claude',version:'2.0.9',min:'2.1.112',ok:false}};
+  const line = agentLine(h,found);
+  assert.deepEqual(rows(line),[['OMP 19.7.0',false],['Claude Code 2.0.9 · needs 2.1.112+',true]]);
+  assert.equal(line.note,'');
+  assert.equal(line.items[1].why,'Claude Code 2.0.9 on studio is older than 2.1.112. Update it and run the Octopus installer again.');
+  assert.equal(line.items[0].why,'');
+  const silent = agentLine(h,{...found,omp:{bin:'/opt/omp',version:null,min:'19.0.0',ok:false}});
+  assert.deepEqual(rows(silent)[0],['OMP unavailable · needs 19.0.0+',true]);
+  assert.equal(silent.items[0].why,'OMP on studio did not report its version. Check that it starts, then run the Octopus installer again.');
+  const failed = agentLine(h,null);
+  assert.deepEqual(rows(failed),[['OMP 19.6.1',false],['Claude Code 2.1.325',false]]);
+  assert.equal(failed.note,'Run the Octopus installer again to list agents.');
+});
+
+test('Fleet counts detect output that is not a list of agents as a failed check', () => {
+  const {readDetect} = fleetMod, agents = {omp:{bin:'omp',version:'19.6.1',min:'19.0.0',ok:true}};
+  assert.deepEqual(readDetect(reply({agents})),agents);
+  for (const r of [{code:1,stdout:'',stderr:'node:internal/modules/cjs/loader:1404\n  throw err;'},{code:0,stdout:'usage',stderr:''},
+    {code:0,stdout:'{}',stderr:''},{code:0,stdout:'',stderr:''},reply({agents:[]})]) assert.equal(readDetect(r),null,JSON.stringify(r));
+});
+
 test('the model picker applies a typed model ID on save, refuses one it cannot use and clears it when a row is chosen', async () => {
   world.exec = runtime();
   const picker = new ModelPicker(hosts[0],dir,{agent:'claude',model:'sonnet',effort:'high'},ompDefault,'Machine default');
@@ -295,4 +320,31 @@ test('a profile saved before agents existed is saved with agent \'\' and without
     assert.equal(editor.error,'');
     assert.deepEqual(out.saved,saved);
   }
+});
+
+test('a Fleet card keeps its projects, Git status and buttons when the agent check fails', async () => {
+  const repo = join(dir,'game');
+  const stack = 'node:internal/modules/cjs/loader:1404\n  throw err;\n  ^\n\nError: Cannot find module';
+  world.machines = [{name:null,layout:'ready'}];
+  const machine = detect => async (bin, argv) => argv.includes('-e') ? reply({repos:[repo],free:8,total:32}) :
+    argv.some(a => String(a).endsWith('agent.mjs')) ? detect() : {code:0,stdout:argv.includes('rev-parse') ? 'abc1234\n' : '## main\n',stderr:''};
+  for (const detect of [async () => { throw new Error('exec timed out after 20000 ms'); }, async () => ({code:1,stdout:'',stderr:stack})]) {
+    world.exec = machine(detect);
+    const card = new fleetMod.default(); card.init({},cx); await settle();
+    render(card);
+    assert.ok(screen.texts.includes('Run the Octopus installer again to list agents.'));
+    assert.equal(screen.texts.some(text => text.includes('node:internal')),false);
+    assert.ok(screen.texts.includes('main · abc1234 · 0 tracked changes'));
+    for (const id of ['p0-0','launch-omp-0','launch-claude-0','sh0','team0']) assert.ok(screen.handlers.has(id),id);
+    assert.equal(screen.tips.get('launch-claude-0'),'Start Claude Code in game. You choose its model first.');
+  }
+  world.exec = machine(async () => reply({agents:{omp:{bin:'omp',version:'19.6.1',min:'19.0.0',ok:true},claude:{bin:'claude',version:'2.0.9',min:'2.1.112',ok:false}}}));
+  const card = new fleetMod.default(); card.init({},cx); await settle();
+  render(card);
+  assert.ok(screen.texts.includes('Claude Code 2.0.9 · needs 2.1.112+'));
+  assert.equal(screen.handlers.has('launch-claude-0'),false);
+  assert.ok(screen.opacity.get('launch-claude-0') < 1);
+  assert.equal(screen.tips.get('launch-claude-0'),'Claude Code 2.0.9 on Local is older than 2.1.112. Update it and run the Octopus installer again.');
+  assert.ok(screen.handlers.has('launch-omp-0'));
+  for (const id of ['sh0','team0']) assert.ok(screen.tips.get(id),id);
 });

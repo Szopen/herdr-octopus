@@ -482,19 +482,7 @@ export function applyPlan(plan, dry, fs, path) {
   }
   if (dry) return { warnings };
 
-  const files = [...new Set([...prior, ...plan.files.map(file => file.dest)])].sort();
-  const nextManifest = Buffer.from(JSON.stringify({ plugin: 'herdr-octopus', version: 1, files }, null, 2) + '\n');
-  if (!installed?.equals(nextManifest)) changes.push({ dest: manifest, old: installed, next: nextManifest });
-  for (const dir of plan.directories) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  let backup;
-  for (const { key, old } of changes) {
-    if (!key || !old) continue;
-    backup ??= fs.mkdtempSync(path.join(plan.dir, 'backup-'));
-    const file = path.join(backup, key);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, old, { flag: 'wx', mode: 0o600 });
-  }
-  for (const { dest, old, next } of changes) {
+  function write({ dest, old, next }) {
     const current = read(dest);
     if (old ? !current?.equals(old) : current) throw new Error(`File changed during installation: ${dest}`);
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
@@ -511,6 +499,20 @@ export function applyPlan(plan, dry, fs, path) {
       fs.writeFileSync(dest, next, { flag: 'wx', mode: 0o600 });
     }
   }
+  for (const dir of plan.directories) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Own every planned file before writing any, so a run that stops partway can always be repeated.
+  const files = [...new Set([...prior, ...plan.files.map(file => file.dest)])].sort();
+  const nextManifest = Buffer.from(JSON.stringify({ plugin: 'herdr-octopus', version: 1, files }, null, 2) + '\n');
+  if (!installed?.equals(nextManifest)) write({ dest: manifest, old: installed, next: nextManifest });
+  let backup;
+  for (const { key, old } of changes) {
+    if (!old) continue;
+    backup ??= fs.mkdtempSync(path.join(plan.dir, 'backup-'));
+    const file = path.join(backup, key);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, old, { flag: 'wx', mode: 0o600 });
+  }
+  for (const change of changes) write(change);
   return { warnings, backup };
 }
 

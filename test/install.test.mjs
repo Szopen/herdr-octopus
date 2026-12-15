@@ -282,6 +282,48 @@ test('an install from before agents existed upgrades in place', () => {
     /Keep the installed hosts, order and project roots/);
 });
 
+test('an interrupted install can be repeated after a pulled change to a file it already wrote', () => {
+  const home = folder();
+  const host = settings(parseArgs([]).hosts[0], { ...info(), home }, bins.hc, machine());
+  const plan = makePlan(host, { hosts: [host], projects: [] }, path.join(home, 'app'), {});
+  const planned = new Set(plan.files.map(file => file.dest));
+  let writes = 0;
+  // Fails like a full disk on the second installer file, after the first one is on disk.
+  const failing = { ...fs, writeFileSync(file, ...rest) {
+    if (planned.has(file) && writes++ === 1) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return fs.writeFileSync(file, ...rest);
+  } };
+  assert.throws(() => applyPlan(plan, false, failing, path), /ENOSPC/);
+  const [first] = plan.files;
+  assert.equal(fs.readFileSync(first.dest, 'utf8'), first.text);
+  const pulled = { ...plan, files: plan.files.map(file => (file === first ? { ...file, text: `${file.text}// A pulled fix.\n` } : file)) };
+  const { backup } = applyPlan(pulled, false, fs, path);
+  for (const file of pulled.files) assert.equal(fs.readFileSync(file.dest, 'utf8'), file.text, file.key);
+  assert.equal(fs.readFileSync(path.join(backup, first.key), 'utf8'), first.text);
+  const manifest = JSON.parse(fs.readFileSync(path.join(plan.dir, '.install-manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.files, [...planned].sort());
+});
+
+test('the manifest owns every planned file before the first one is written and is replaced atomically', () => {
+  const home = folder();
+  const host = settings(parseArgs([]).hosts[0], { ...info(), home }, bins.hc, machine());
+  const plan = makePlan(host, { hosts: [host], projects: [] }, null, {});
+  const manifest = path.join(plan.dir, '.install-manifest.json');
+  const order = [];
+  const watched = { ...fs,
+    writeFileSync(file, ...rest) { order.push(['write', file]); return fs.writeFileSync(file, ...rest); },
+    renameSync(from, to) { order.push(['rename', to]); return fs.renameSync(from, to); } };
+  applyPlan(plan, false, watched, path);
+  assert.deepEqual(order[0], ['write', manifest]);
+  assert.equal(order.filter(([, file]) => file === manifest).length, 1);
+  // A second install with a changed file replaces the existing manifest through a rename, before any file.
+  order.length = 0;
+  const extra = { ...plan, files: [...plan.files, { dest: `${plan.dir}/static/extra.txt`, key: 'runtime/static/extra.txt', text: 'x\n' }] };
+  applyPlan(extra, false, watched, path);
+  assert.deepEqual(order.slice(0, 2).map(([kind, file]) => [kind, path.basename(file)]), [['write', 'file'], ['rename', '.install-manifest.json']]);
+  assert.ok(JSON.parse(fs.readFileSync(manifest, 'utf8')).files.includes(`${plan.dir}/static/extra.txt`));
+});
+
 // How install.mjs quoted template arguments before templates came from roles.mjs.
 const quote = text => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
 const fixtures = new URL('./fixtures/templates/', import.meta.url);

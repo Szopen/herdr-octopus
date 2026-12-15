@@ -109,6 +109,8 @@ test('OMP templates render the command line the installer writes today', async (
 });
 
 const cc = (role, changes = {}) => spec(role, { agent: 'claude', model: 'fable', ...changes });
+// Claude Code 2.1.325 switches TodoWrite off by default in favour of the task tools.
+const todo = 'TodoWrite,TaskCreate,TaskGet,TaskUpdate,TaskList';
 const file = (result, path) => result.files.find(f => f.path === path);
 const parsed = (result, path) => JSON.parse(file(result, path).text);
 const value = (args, flag) => args[args.indexOf(flag) + 1];
@@ -138,9 +140,22 @@ test('Claude Code reader with a job: argument order, MCP server, Stop hook and r
   assert.deepEqual(words.split('\n').slice(0, -1), [ctx.node, `${runtime}/report.mjs`, 'claude', 'job12345']);
 });
 
-test('Claude Code writer gets Edit, Write and Bash; without a job or always-ask there is no settings file', () => {
+// Command-line settings rank above project settings, and an ask rule beats an allow rule,
+// so a project's own Claude Code settings cannot remove these prompts.
+test('Claude Code writer asks before Edit, Write and Bash even when the project allows them', () => {
   const result = claude.prepare(cc('developer'), ctx);
-  assert.equal(value(result.args, '--tools'), 'Read,Grep,Glob,Edit,Write,Bash,LSP,TodoWrite,AskUserQuestion,Skill');
+  assert.equal(value(result.args, '--tools'), `Read,Grep,Glob,Edit,Write,Bash,LSP,${todo},AskUserQuestion,Skill`);
+  assert.equal(value(result.args, '--settings'), `${ctx.dir}/settings.json`);
+  assert.deepEqual(result.files.map(f => f.path), ['role.md', 'mcp.json', 'settings.json']);
+  assert.deepEqual(parsed(result, 'settings.json'), { permissions: { ask: ['Edit', 'Write', 'Bash'] } });
+  const web = claude.prepare(cc('reviewer', { tools: ['read', 'web_search'], job: 'job12345' }), ctx);
+  const settings = parsed(web, 'settings.json');
+  assert.deepEqual(settings.permissions, { ask: ['WebSearch', 'WebFetch'] });
+  assert.equal(settings.hooks.Stop.length, 1);
+});
+
+test('Claude Code reader without a job or a tool that changes things gets no settings file', () => {
+  const result = claude.prepare(cc('reviewer'), ctx);
   assert.ok(!result.args.includes('--settings'));
   assert.deepEqual(result.files.map(f => f.path), ['role.md', 'mcp.json']);
 });
@@ -155,7 +170,7 @@ test('Claude Code always-ask approves nothing in advance and asks for every tool
 test('Claude Code manager reaches the team through the Octopus MCP server', () => {
   const tools = [...roles.manager.tools, 'team'];
   const result = claude.prepare(cc('manager', { tools, team }), ctx);
-  assert.equal(value(result.args, '--tools'), 'Read,Grep,Glob,TodoWrite,AskUserQuestion,Skill');
+  assert.equal(value(result.args, '--tools'), `Read,Grep,Glob,${todo},AskUserQuestion,Skill`);
   assert.equal(value(result.args, '--allowedTools'), 'mcp__octopus__octopus_git,mcp__octopus__team');
   assert.deepEqual(parsed(result, 'mcp.json').mcpServers.octopus.args, [
     `${runtime}/mcp.mjs`, '--cwd', '/work/my app', '--git', '--team', team.id, '--members', JSON.stringify(team.members),
@@ -186,7 +201,7 @@ test('Claude Code skills: a staged folder with one link per skill, and Skill onl
 });
 
 test('Claude Code Second Opinion and a Git-only role get exact built-in tool lists', () => {
-  assert.equal(value(claude.prepare(cc('opinion'), ctx).args, '--tools'), 'TodoWrite');
+  assert.equal(value(claude.prepare(cc('opinion'), ctx).args, '--tools'), todo);
   const git = claude.prepare(cc('reviewer', { tools: ['octopus_git'], skills: { mode: 'none', dirs: [] } }), ctx);
   assert.equal(value(git.args, '--tools'), '');
   assert.equal(value(git.args, '--allowedTools'), 'mcp__octopus__octopus_git');
@@ -212,5 +227,5 @@ test('Claude Code templates: reviewer reads Git through a static MCP file, Secon
   const shared = claude.template('reviewer', roles.reviewer, { model: 'opus', effort: '', mcp: true }, tctx);
   assert.equal(shared.tail, `--model "opus" --permission-mode default --tools Read,Grep,Glob,Skill --mcp-config ${quote(`${runtime}/static/claude-mcp.json`)} --allowedTools mcp__octopus__octopus_git`);
   assert.deepEqual(claude.template('opinion', roles.opinion, { model: 'opus', effort: '' }, tctx),
-    { tail: '--model "opus" --permission-mode default --tools TodoWrite --strict-mcp-config', files: [] });
+    { tail: `--model "opus" --permission-mode default --tools ${todo} --strict-mcp-config`, files: [] });
 });

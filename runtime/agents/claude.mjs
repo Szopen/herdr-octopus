@@ -2,8 +2,15 @@ import { agents } from './meta.mjs';
 
 const builtin = {
   read: ['Read'], grep: ['Grep'], glob: ['Glob'], edit: ['Edit'], write: ['Write'], bash: ['Bash'],
-  web_search: ['WebSearch', 'WebFetch'], todo: ['TodoWrite'], ask: ['AskUserQuestion'], lsp: ['LSP'],
+  // 2.1.325 switches TodoWrite off by default in favour of the task tools. Whether 2.1.112
+  // accepts the task tool names in --tools is not checked yet; a live session will tell.
+  todo: ['TodoWrite', 'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList'],
+  web_search: ['WebSearch', 'WebFetch'], ask: ['AskUserQuestion'], lsp: ['LSP'],
 };
+// Tools that change things or reach outside. With approval 'write' the session settings ask
+// before each: command-line settings rank above the project's, and an ask rule beats an
+// allow rule, so a project's own settings cannot remove the prompt.
+const gated = ['Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch'];
 // Octopus's own tools come from mcp.mjs, registered as the server "octopus".
 const octopus = { octopus_git: 'mcp__octopus__octopus_git', team: 'mcp__octopus__team' };
 const shellQuote = value => `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -29,13 +36,14 @@ export default {
       if (spec.approval === 'write') args.push('--allowedTools', extra.join(','));
     }
     args.push('--append-system-prompt-file', `${dir}/role.md`);
-    if (spec.job || spec.approval === 'always-ask') {
+    const ask = spec.approval === 'always-ask' ? [...tools, ...(extra.length ? ['mcp__octopus'] : [])] : tools.filter(tool => gated.includes(tool));
+    if (spec.job || ask.length) {
       const settings = {};
       if (spec.job) {
         const command = `${shellQuote(node)} ${shellQuote(`${runtime}/report.mjs`)} claude ${spec.job}`;
         settings.hooks = { Stop: [{ hooks: [{ type: 'command', command }] }] };
       }
-      if (spec.approval === 'always-ask') settings.permissions = { ask: [...tools, ...(extra.length ? ['mcp__octopus'] : [])] };
+      if (ask.length) settings.permissions = { ask };
       files.push({ path: 'settings.json', text: json(settings) });
       args.push('--settings', `${dir}/settings.json`);
     }

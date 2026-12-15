@@ -116,6 +116,9 @@ function validate(spec) {
   if (!entry.approvals.includes(spec.approval)) throw new Error(`${title} cannot ask for approval on every tool.`);
   check(mcpModes.has(spec.mcp), 'mcp');
   if (!entry.mcp.includes(spec.mcp)) throw new Error(`${title} cannot limit MCP servers to read-only tools.`);
+  if (spec.approval === 'always-ask' && spec.mcp !== 'off' && !entry.askCoversMcp) {
+    throw new Error(`${title} cannot ask for approval on tools from your own MCP servers. Switch MCP access off or choose approval for writes.`);
+  }
   check(record(skills) && skillModes.has(skills.mode) && Array.isArray(skills.ids) && skills.ids.every(text) &&
     new Set(skills.ids).size === skills.ids.length && !(skills.mode === 'none' && skills.ids.length), 'skills');
   if (!entry.skills.includes(skills.mode)) throw new Error(`${title} cannot load only selected skills. Use discovery or switch skills off.`);

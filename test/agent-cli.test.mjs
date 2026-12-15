@@ -134,6 +134,17 @@ test('prepare explains every request the agent or machine cannot run', async () 
     { hosts: [{ ...env.config.hosts[0], agents: { omp: { bin: '/opt/omp' } } }] });
   await fails({ ...claude, tools: ['read', 'ast_edit'] }, 'Claude Code has no ast_edit tool.');
   await fails({ ...claude, mcp: 'read' }, 'Claude Code cannot limit MCP servers to read-only tools.');
+  // Claude Code's always-ask lists only built-in tools and Octopus's own server.
+  const mcpAsk = 'Claude Code cannot ask for approval on tools from your own MCP servers. Switch MCP access off or choose approval for writes.';
+  await fails({ ...claude, approval: 'always-ask', mcp: 'all' }, mcpAsk);
+  await prepare(env, { ...claude, approval: 'always-ask', mcp: 'off' });
+  await prepare(env, { approval: 'always-ask', mcp: 'all' });
+  agents.claude.askCoversMcp = true;
+  try {
+    await prepare(env, { ...claude, approval: 'always-ask', mcp: 'all' });
+  } finally {
+    agents.claude.askCoversMcp = false;
+  }
   await fails({ ...claude, skills: { mode: 'pick', ids: [] } }, 'Claude Code cannot load only selected skills. Use discovery or switch skills off.');
   // No phase 1 agent lacks an approval mode, so stand in for one that does.
   const { approvals } = agents.claude;

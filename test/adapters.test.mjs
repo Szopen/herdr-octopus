@@ -61,14 +61,15 @@ test('OMP MCP access maps off, read and all to the bridge flag', () => {
   assert.equal(omp.prepare(spec('plan', { mcp: 'read' }), ctx).args[3], '--octopus-mcp=read');
 });
 
-test('OMP loads selected skill folders and turns discovery off only outside auto mode', () => {
-  const dirs = [{ name: 'alpha', dir: '/skills/alpha' }, { name: 'beta', dir: '/skills/b eta' }];
+const dirs = [{ name: 'alpha', dir: '/skills/alpha', file: '/skills/alpha/SKILL.md' }, { name: 'beta', dir: '/skills/b eta', file: '/skills/b eta/SKILL.md' }];
+
+test('OMP is given the SKILL.md file of each selected skill and turns discovery off only outside auto mode', () => {
   const skillArgs = skills => {
     const { args } = omp.prepare(spec('reviewer', { skills }), ctx);
     return args.slice(args.indexOf('--thinking') + 2, args.indexOf('--approval-mode'));
   };
-  assert.deepEqual(skillArgs({ mode: 'pick', dirs }), ['--no-skills', '--skill', '/skills/alpha', '--skill', '/skills/b eta']);
-  assert.deepEqual(skillArgs({ mode: 'auto', dirs }), ['--skill', '/skills/alpha', '--skill', '/skills/b eta']);
+  assert.deepEqual(skillArgs({ mode: 'pick', dirs }), ['--no-skills', '--skill', '/skills/alpha/SKILL.md', '--skill', '/skills/b eta/SKILL.md']);
+  assert.deepEqual(skillArgs({ mode: 'auto', dirs }), ['--skill', '/skills/alpha/SKILL.md', '--skill', '/skills/b eta/SKILL.md']);
   assert.deepEqual(skillArgs({ mode: 'none', dirs: [] }), ['--no-skills']);
   assert.deepEqual(skillArgs({ mode: 'auto', dirs: [] }), []);
 });
@@ -186,8 +187,7 @@ test('Claude Code MCP access: all keeps the user servers, off without Octopus to
   assert.deepEqual(result.files.map(f => f.path), ['role.md']);
 });
 
-test('Claude Code skills: a staged folder with one link per skill, and Skill only when skills are on', () => {
-  const dirs = [{ name: 'alpha', dir: '/skills/alpha' }, { name: 'beta', dir: '/skills/b eta' }];
+test('Claude Code skills: a staged folder with one link per skill folder, and Skill only when skills are on', () => {
   const result = claude.prepare(cc('reviewer', { skills: { mode: 'auto', dirs } }), ctx);
   assert.deepEqual(result.args.slice(-2), ['--add-dir', `${ctx.dir}/skills`]);
   assert.deepEqual(result.files.filter(f => f.link), [

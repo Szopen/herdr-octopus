@@ -137,7 +137,7 @@ function resolveSkills(spec, home) {
     if (!skill) throw new Error(`Skill not found: ${id}. Choose it again in the agent’s profile.`);
     if (names.has(skill.name)) throw new Error(`Two selected skills are both named ${skill.name}.`);
     names.add(skill.name);
-    return { name: skill.name, dir: skill.dir };
+    return { name: skill.name, dir: skill.dir, file: skill.file };
   });
 }
 

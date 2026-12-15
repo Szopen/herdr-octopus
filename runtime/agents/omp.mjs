@@ -12,7 +12,8 @@ export default {
     if (!spec.context) args.push('--no-context-files', '--no-rules');
     args.push(...agents.omp.plain(spec));
     if (spec.skills.mode !== 'auto') args.push('--no-skills');
-    for (const { dir } of spec.skills.dirs) args.push('--skill', dir);
+    // The SKILL.md file, as the mod passed before adapters: 19.0.0 was never checked with a folder.
+    for (const { file } of spec.skills.dirs) args.push('--skill', file);
     const roster = spec.team ? `OCTOPUS_TEAM=${spec.team.id}\nOCTOPUS_MEMBERS=${JSON.stringify(spec.team.members)}\n` : '';
     args.push('--approval-mode', spec.approval, '--tools', spec.tools.join(','), '--append-system-prompt', roster + spec.system);
     return { args, env: {}, files: [], promptArgs: [] };

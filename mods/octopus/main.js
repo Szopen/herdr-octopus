@@ -343,12 +343,14 @@ export default class Workshop extends View {
     if (this.current) options.flowId = this.current;
     else if (this.teamMode) {
       const path=this.dirs[this.host].value().trim(), key=projectKey(this.host,path);
-      const members=membersFor(key);
+      const members=membersFor(key), profiles=teamProfiles()[key] || {}, project=projectModel(this.host,path);
       options.team = {name:path.split(/[\\/]/).filter(Boolean).pop() || 'Project team', host:hosts[this.host].title,
-        managed:canDelegate(members,teamProfiles()[key] || {}), members:members.map(m=>({role:m.role,name:m.title,detail:m.brief}))};
+        managed:canDelegate(members,profiles), members:members.map(m=>({role:m.role,name:m.title,detail:m.brief,
+          agent:agentTitle(selection(hosts[this.host],profiles[m.role],project).agent)}))};
     } else {
-      const steps = this.lines.map(s => ({role:s.role,type:s.type,host:s.host,parallel:s.parallel,note:s.note.value()}));
-      options.draft = {id:'draft', name:this.name.value().trim() || 'Untitled flow', steps:route(steps,this.host), rounds:[]};
+      const steps = this.lines.map(s => ({role:s.role,type:s.type,host:s.host,parallel:s.parallel,note:s.note.value(),profile:s.profile}));
+      options.draft = {id:'draft', name:this.name.value().trim() || 'Untitled flow', steps:route(steps,this.host), rounds:[],
+        defaults:flowDefaults(this.dirs.map(d=>d.value().trim()))};
     }
     openOverlay({mod:'octopus-overview',width:1060,height:680,props:options});
   }

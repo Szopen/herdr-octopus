@@ -190,10 +190,10 @@ test('approval on every tool with MCP on is refused when saved or checked if the
   validateProfile({...ask,mcp:false},author.id,false,'claude',on);
   validateProfile({...ask,mcp:true},author.id,false,'omp',on);
   const claude = {...ask,agent:'claude',model:'sonnet'}, flow = profile => [{...step(0,author.id),type:author,profile}];
-  assert.throws(()=>validate(flow({...claude,mcp:true})),{message:refusal});
+  assert.throws(()=>validate(flow({...claude,mcp:true})),{message:'Local · World Writer: '+refusal});
   try {
     hosts[0].mcp = true;
-    assert.throws(()=>validate(flow(claude)),{message:refusal});
+    assert.throws(()=>validate(flow(claude)),{message:'Local · World Writer: '+refusal});
     // The agent's fact decides, not its ID.
     agents.claude.askCoversMcp = true;
     validate(flow(claude));
@@ -609,12 +609,29 @@ test('preflight checks each step’s agent, version and model on its machine', a
   const installed = hosts[1].agents;
   try {
     hosts[1].agents = {omp:installed.omp};
-    await assert.rejects(preflight([claude],paths,exec),/studio · .+: Claude Code is not installed on studio\./);
+    // The machine is named once, before the folder.
+    await assert.rejects(preflight([claude],paths,exec),{message:`studio · ${dir}: Claude Code is not installed. Install it and run the Octopus installer again.`});
     hosts[1].agents = {...installed,claude:{bin:'claude',version:'2.0.9'}};
-    await assert.rejects(preflight([claude],paths,exec),{message:`studio · ${dir}: Claude Code 2.0.9 on studio is older than 2.1.112. Update it and run the Octopus installer again.`});
+    await assert.rejects(preflight([claude],paths,exec),{message:`studio · ${dir}: Claude Code 2.0.9 is older than 2.1.112. Update it and run the Octopus installer again.`});
     hosts[1].agents = {...installed,omp:{bin:'omp',version:'18.9.0'}};
-    await assert.rejects(preflight([omp],paths,exec),/OMP 18\.9\.0 on studio is older than 19\.0\.0\. Update it and run the Octopus installer again\.$/);
+    await assert.rejects(preflight([omp],paths,exec),{message:`studio · ${dir}: OMP 18.9.0 is older than 19.0.0. Update it and run the Octopus installer again.`});
   } finally { hosts[1].agents = installed; }
+});
+
+test('a profile error found before launch names the machine and the role of its step, as agentCommand does', async () => {
+  // In a five-step flow, the third step's profile has a tool its agent lacks.
+  const bad = {...customProfile(author),agent:'claude',model:'sonnet',tools:['read','ast_edit']};
+  const steps = [step(0,'plan'),step(1,'reviewer'),{...step(1,author.id),type:author,profile:bad},step(2,'test'),step(0,'opinion')];
+  const message = 'studio · World Writer: Claude Code has no ast_edit tool.';
+  assert.throws(()=>validate(steps),{message});
+  await assert.rejects(preflight(steps,paths,exec),{message});
+  // A step without a profile runs its role's default, checked against the project's agent.
+  const { tools } = agents.claude;
+  try {
+    agents.claude.tools = tools.filter(t => t !== 'todo');
+    await assert.rejects(preflight([step(0,'reviewer'),step(0,'manager')],paths,exec,[{agent:'claude',model:'sonnet',effort:''}]),
+      {message:'Local · Agent Manager: Claude Code has no todo tool.'});
+  } finally { agents.claude.tools = tools; }
 });
 
 test('a step is checked against the agent it will run once the project default is known', async () => {

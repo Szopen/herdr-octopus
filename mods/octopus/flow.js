@@ -51,6 +51,11 @@ export const recipes = [
     step(third, 'test', 'Prepare a playtest plan that fits the actual project.'),
   ] },
 ];
+// A step's profile error names the machine and the role, as agentCommand's does.
+function checkProfile(s, profile, team, agent) {
+  const h = hosts[s.host];
+  try { validateProfile(profile,s.role,team,agent,h); } catch (err) { throw new Error(`${h.title} · ${roleName(s) || s.role}: ${bare(h,err)}`); }
+}
 export function validate(steps, team = false, defaults = []) {
   if (!steps.length) throw new Error('Add at least one step.');
   for (const group of stages(steps)) {
@@ -60,7 +65,7 @@ export function validate(steps, team = false, defaults = []) {
       if (!hosts[s.host] || !validRole(s)) throw new Error('Unknown machine or agent type.');
       if (s.note.length > 1600) throw new Error('Keep step instructions under 1,601 characters.');
       // The project default decides the agent. Until it is known, check the profile's own agent or OMP.
-      if (s.profile) validateProfile(s.profile,s.role,team,defaults[s.host] ? selection(hosts[s.host],s.profile,defaults[s.host]).agent : undefined,hosts[s.host]);
+      if (s.profile) checkProfile(s,s.profile,team,defaults[s.host] ? selection(hosts[s.host],s.profile,defaults[s.host]).agent : undefined);
     }
   }
 }
@@ -79,7 +84,7 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
     const h = hosts[s.host], cwd = folder(s, paths), key = s.host + ':' + cwd;
     // Check the profile the launch will use, a role's default included, against the agent that runs it.
     const profile = s.profile || await baseProfile(h,s.role,team,null,s.type), choice = selection(h,profile,defaults[s.host]);
-    validateProfile(profile,s.role,team,choice.agent,h);
+    checkProfile(s,profile,team,choice.agent);
     if (!unique.has(key)) unique.set(key, { h, cwd, choices: [], off: new Set() });
     unique.get(key).choices.push(choice);
     if (parallelMcpOff(h,profile,choice.agent,group.length > 1)) unique.get(key).off.add(agentOf(choice.agent).title);
@@ -89,8 +94,9 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
       const ids = [...new Set(choices.map(c => c.agent))];
       for (const id of ids) {
         const a = agentOf(id), found = h.agents?.[id];
-        if (!found?.version) throw new Error(`${a.title} is not installed on ${h.title}.`);
-        if (compareVersions(found.version,a.min) < 0) throw new Error(`${a.title} ${found.version} on ${h.title} is older than ${a.min}. Update it and run the Octopus installer again.`);
+        // The machine is named once, by the catch below.
+        if (!found?.version) throw new Error(`${a.title} is not installed. Install it and run the Octopus installer again.`);
+        if (compareVersions(found.version,a.min) < 0) throw new Error(`${a.title} ${found.version} is older than ${a.min}. Update it and run the Octopus installer again.`);
       }
       const catalogs = Object.fromEntries(await Promise.all(ids.map(async id => [id, await listModels(h,id,cwd,exec)])));
       const selected = new Set(choices.map(c => requireModel(h,catalogs[c.agent],c).name));

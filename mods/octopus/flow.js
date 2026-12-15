@@ -81,7 +81,7 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
   return Promise.all([...unique.values()].map(async ({ h, cwd, needed }) => {
     const opts = { cwd, on: h.on, timeout: 10000 };
     try {
-      const [models, list] = await Promise.all([listModels(h,cwd,exec),
+      const [models, list] = await Promise.all([listModels(h,'omp',cwd,exec),
         needed.some(s => !s.type) ? exec(h.hc, ['templates', '--json'], opts) : null]);
       if (list?.code) throw new Error(list.stderr);
       const ok = list && new Set(JSON.parse(list.stdout).templates.filter(t => !t.error).map(t => t.name));

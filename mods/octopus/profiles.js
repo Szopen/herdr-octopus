@@ -1,6 +1,12 @@
 // Profile data is stored in the desktop app. Resolve skill paths on the selected machine only.
-import { modelArgs, ompCommand, selection } from './models.js';
+import { selection } from './models.js';
 import { customProfile, teamHeader, validRole } from './roster.js';
+// The OMP command moves to the runtime adapter with the launch spec. Until then it is built here.
+function modelArgs(choice) {
+  if (!choice?.model || !/^[\w.-]+\/[^\s,\x00]+$/.test(choice.model)) throw new Error('Choose a provider and model from the list.');
+  return ['--model',choice.model,...(choice.effort ? ['--thinking',choice.effort] : [])];
+}
+const ompCommand = (h,args) => h.on ? ['/usr/bin/env', 'PATH='+h.path, h.omp, ...args] : [h.omp,...args];
 export const toolNames = {
   read:'Read files and URLs', grep:'Search file contents', glob:'Find files', octopus_git:'Read Git status and diffs',
   todo:'Track tasks', ask:'Ask the user a question', web_search:'Search the web', team:'Coordinate selected team members',

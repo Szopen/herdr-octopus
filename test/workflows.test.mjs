@@ -6,16 +6,44 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { coordinator } from '../runtime/dispatch.mjs';
 import { bindRoleTools } from '../runtime/access.mjs';
+import { main as runtimeMain } from '../runtime/agent.mjs';
 
 // Each install generates this module. Do not depend on a developer's Herdr home.
 const dir = await mkdtemp(join(tmpdir(), 'octopus tests '));
 after(() => rm(dir, {recursive:true,force:true}));
-const host = (on, model) => ({on, title:on || 'Local', model, effort:'', home:dir, platform:process.platform,
-  omp:'omp', hc:'hc', path:'/usr/bin:/bin', templates:join(dir,'templates')});
+const host = (on, model) => ({on, title:on || 'Local', agent:'omp', model, effort:'', home:dir, platform:process.platform,
+  omp:'omp', hc:'hc', node:'node', path:on ? '/usr/bin:/bin' : '', templates:join(dir,'templates'),
+  agents:{omp:{bin:'omp',version:'19.6.1'},claude:{bin:'claude',version:'2.1.325'}}});
 const inventory = [host(null,'local/chat'), host('studio','lab/fast'), host('build','lab/deep')];
+const runtime = join(dir,'.herdr','octopus');
+const ompModels = JSON.stringify({models:[
+  {kind:'chat',provider:'local',id:'chat',selector:'local/chat',name:'Local Chat',thinking:['low','high'],contextWindow:128000,input:['text']},
+  {kind:'chat',provider:'lab',id:'fast',selector:'lab/fast',name:'Lab Fast',thinking:[],contextWindow:32000,input:['text']},
+  {kind:'chat',provider:'lab',id:'deep',selector:'lab/deep',name:'Lab Deep',thinking:['low','high'],contextWindow:200000,input:['text','image']},
+  {kind:'chat',provider:'lab',id:'chosen',selector:'lab/chosen',name:'Lab Chosen',thinking:['low'],contextWindow:64000,input:['text']},
+  {kind:'embedding',provider:'lab',id:'embed',selector:'lab/embed',name:'Lab Embed'},
+]});
+// No agent or model runs in tests: OMP's catalog is canned and every other program fails.
+const run = (bin, args) => {
+  if (bin === 'omp' && args.join(' ') === 'models --json --no-extensions') return ompModels;
+  throw new Error(`Not run in tests: ${bin} ${args.join(' ')}`);
+};
+// Stands in for Herdr's exec: runs agent.mjs in-process as the machine named by options.on.
+async function exec(bin, argv, options = {}) {
+  const call = [bin, ...argv], at = call.findIndex(a => a.endsWith('/agent.mjs'));
+  if (at < 0) throw new Error(`Unexpected command in tests: ${call.join(' ')}`);
+  const h = inventory.find(h => h.on === (options.on ?? null));
+  try {
+    const result = await runtimeMain(call.slice(at + 1), {base:runtime, config:{hosts:[{...h,on:null}]}, run});
+    return {code:0, stdout:JSON.stringify(result), stderr:''};
+  } catch (e) { return {code:1, stdout:'', stderr:e.message}; }
+}
 async function fixture(count) {
   const mod = join(dir,String(count));
   await cp(new URL('../mods/octopus/',import.meta.url),mod,{recursive:true});
+  // The installer copies the shared agent facts and role defaults into each mod.
+  await cp(new URL('../runtime/agents/meta.mjs',import.meta.url),join(mod,'agents.js'));
+  await cp(new URL('../runtime/roles.mjs',import.meta.url),join(mod,'roles.js'));
   await writeFile(join(mod,'package.json'),'{"type":"module"}');
   await writeFile(join(mod,'hosts.js'),`export const hosts=${JSON.stringify(inventory.slice(0,count))}, projects=[];`);
   return pathToFileURL(mod+'/');
@@ -28,7 +56,7 @@ const { snapshot } = await import(new URL('graph.js',mod));
 const { teamArgs, openTeam, projectTeam } = await import(new URL('team.js',mod));
 const { defaultTeam, initialTypes, asMember, roleDraft, roster, customProfile } = await import(new URL('roster.js',mod));
 const { agentCommand, baseProfile, validateProfile } = await import(new URL('profiles.js',mod));
-const { selection, requireModel } = await import(new URL('models.js',mod));
+const { callRuntime, defaultModel, listModels, plainCommand, requireModel, runtimeCall, selection } = await import(new URL('models.js',mod));
 const { ready } = await import(new URL('sync.js',mod));
 const story = initialTypes.find(t=>t.id==='storyteller');
 const author = roleDraft({id:'r1234567890',title:'  World   Writer ',brief:'Own quest text.',access:'read'},initialTypes);
@@ -243,9 +271,9 @@ test('exact per-agent model and prompt reach only the selected target; no fallba
   const h = hosts[1], choice=selection(h,profile,project);
   assert.equal(selection(h,null,null).model,h.model);
   assert.equal(selection(h,null,project).model,project.model);
-  assert.equal(choice.model,'lab/chosen');
-  assert.throws(()=>requireModel(h,[{selector:'lab/other'}],choice));
-  assert.throws(()=>requireModel(h,[{selector:choice.model,thinking:['high']}],choice));
+  assert.deepEqual(choice,{agent:'omp',model:'lab/chosen',effort:'low'});
+  assert.throws(()=>requireModel(h,{list:[{id:'lab/other',name:'Other',efforts:[]}],open:false},choice),/lab\/chosen is unavailable/);
+  assert.throws(()=>requireModel(h,{list:[{id:choice.model,name:'Chosen',efforts:['high']}],open:false},choice),/Chosen does not support low reasoning/);
   const command = await agentCommand(h,dir,author.id,profile,null,{project,type:author});
   const job = {id,step:{...step(1,author.id),type:author,profile}};
   const args = launchArgs(job,{id,paths,task:'Write a greeting.'},'Use the door sign.',command);
@@ -254,6 +282,48 @@ test('exact per-agent model and prompt reach only the selected target; no fallba
   assert.ok(args.includes('--no-skills'));
   assert.ok(!args[args.indexOf('--tools')+1].split(',').includes('write'));
   assert.throws(()=>launchArgs(job,{id,paths,task:'x'},'x'.repeat(22000),command));
+});
+
+test('a selection keeps its agent with its model; data saved before agents existed stays on OMP', () => {
+  const h = {...hosts[0], agent:'claude', model:'opus', effort:'high'};
+  assert.deepEqual(defaultModel(h),{agent:'claude',model:'opus',effort:'high'});
+  assert.deepEqual(selection(h,null,null),{agent:'claude',model:'opus',effort:'high'});
+  assert.deepEqual(selection(h,{agent:'',model:'',effort:'low'},null),{agent:'claude',model:'opus',effort:'low'});
+  assert.deepEqual(selection(h,{agent:'omp',model:'lab/deep',effort:''},null),{agent:'omp',model:'lab/deep',effort:''});
+  assert.deepEqual(selection(h,{agent:'',model:'haiku',effort:''},{agent:'claude',model:'sonnet',effort:''}),{agent:'claude',model:'haiku',effort:''});
+  // Legacy projects and profiles have no agent field.
+  assert.deepEqual(selection(h,null,{model:'lab/fast',effort:''}),{agent:'omp',model:'lab/fast',effort:''});
+  assert.deepEqual(selection(h,{model:'lab/deep',effort:'high'},{agent:'claude',model:'sonnet',effort:''}),{agent:'omp',model:'lab/deep',effort:'high'});
+  assert.equal(selection({...h,agents:{claude:h.agents.claude}},null,{model:'sonnet',effort:''}).agent,'claude');
+});
+
+test('models come from the agent on the target; only an open catalog accepts an unlisted ID', async () => {
+  const h = hosts[1];
+  const omp = await listModels(h,'omp',dir,exec);
+  assert.equal(omp.open,false);
+  assert.deepEqual(omp.list.map(m=>m.id),['local/chat','lab/fast','lab/deep','lab/chosen']);
+  assert.equal(requireModel(h,omp,{agent:'omp',model:'lab/deep',effort:'high'}).name,'Lab Deep');
+  assert.equal(requireModel(h,omp,{agent:'omp',model:'lab/fast',effort:'auto'}).id,'lab/fast');
+  assert.throws(()=>requireModel(h,omp,{agent:'omp',model:'lab/other',effort:''}),/studio · lab\/other is unavailable\. Select another model\./);
+  assert.throws(()=>requireModel(h,omp,{agent:'omp',model:'lab/fast',effort:'high'}),/studio · Lab Fast does not support high reasoning\./);
+  const claude = await listModels(h,'claude',dir,exec);
+  assert.equal(claude.open,true);
+  assert.equal(requireModel(h,claude,{agent:'claude',model:'opus',effort:'max'}).id,'opus');
+  assert.equal(requireModel(h,claude,{agent:'claude',model:'claude-fable-5-2',effort:'high'}).name,'claude-fable-5-2');
+  assert.throws(()=>requireModel(h,claude,{agent:'claude',model:'lab/deep',effort:''}),/unavailable/);
+  assert.throws(()=>requireModel(h,claude,{agent:'claude',model:'claude-fable-5-2',effort:'auto'}),/does not support auto reasoning/);
+  await assert.rejects(listModels(h,'gemini',dir,exec),/Unknown agent: gemini/);
+  await assert.rejects(callRuntime(h,dir,async()=>({code:1,stdout:'',stderr:''}),['models','omp']),/studio · The Octopus runtime failed\./);
+});
+
+test('agent.mjs and plain sessions run with the target machine’s paths', () => {
+  const agent = dir+'/.herdr/octopus/agent.mjs';
+  assert.deepEqual(runtimeCall(hosts[0],'models','omp'),['node',[agent,'models','omp']]);
+  assert.deepEqual(runtimeCall(hosts[2],'skills'),['/usr/bin/env',['PATH=/usr/bin:/bin','node',agent,'skills']]);
+  assert.deepEqual(plainCommand(hosts[0],{agent:'omp',model:'local/chat',effort:'high'}),['omp','--model','local/chat','--thinking','high']);
+  assert.deepEqual(plainCommand(hosts[1],{agent:'claude',model:'opus',effort:''}),['/usr/bin/env','PATH=/usr/bin:/bin','claude','--model','opus']);
+  assert.throws(()=>plainCommand(hosts[0],{agent:'claude',model:'',effort:''}),/Select a model before starting an agent\./);
+  assert.throws(()=>plainCommand({...hosts[0],agents:{omp:hosts[0].agents.omp}},{agent:'claude',model:'opus',effort:''}),/Claude Code is not installed on Local\./);
 });
 
 test('MCP defaults reach every team member; per-profile opt-out and parallel read-only permissions win',async()=>{

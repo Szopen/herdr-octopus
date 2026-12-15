@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { adapters } from './runtime/agents/index.mjs';
 import { agentIds, agents, compareVersions, parseVersion, validEffort, validModel } from './runtime/agents/meta.mjs';
+import { roleIds, roles } from './runtime/roles.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
-const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs'];
-const roles = ['manager', 'designer', 'developer', 'reviewer', 'plan', 'test', 'opinion', 'lead'];
+const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'report.mjs',
+  'roles.mjs', 'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {
   octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js',
@@ -15,10 +17,12 @@ const mods = {
   'octopus-fleet': ['mod.json', 'main.js'],
   'octopus-overview': ['mod.json', 'main.js', 'graph.js', 'spinner.svg'],
 };
-const subdirs = ['opinion', 'reports'];
+const subdirs = ['opinion', 'reports', 'agents', 'sessions', 'static'];
 const usage = `Install Herdr Octopus (Node.js 22+).
 
   node install.mjs [local options] [--remote HC_NAME [remote options]] ...
+
+Each host needs Herdr Core and at least one agent: OMP or Claude Code.
 
 Global options:
   --help         Show this help without discovering tools or writing files.
@@ -26,17 +30,24 @@ Global options:
                  Ctrl+Shift+H (Overview) only where free in an existing
                  Herdr keys.json (Cmd on macOS).
   --automations  Copy the three disabled starter automations on this computer.
-  --mcp          Enable configured OMP MCP tools for agents on all hosts by
-                 default. Profiles can opt out. Parallel flow steps are read-only.
+  --mcp          Let agents on all hosts use the MCP servers configured in
+                 that agent by default. Profiles can opt out. Parallel flow
+                 steps get only read-only MCP tools, or none on Claude Code.
   --mutagen PATH Use this local Mutagen executable for optional sync.
 
 Per-host options (before --remote: local; after: the last named remote):
-  --model PROVIDER/ID  Exact model from that host's OMP catalog. Without this,
-                       use its configured default or its only available model.
-  --effort LEVEL       Thinking level, e.g. high or auto; none omits the flag.
+  --agent ID           Default agent: omp or claude. Without this, use OMP when
+                       installed, otherwise the only agent found.
+  --model MODEL        Model for the default agent. OMP: an exact PROVIDER/ID
+                       from that host's catalog; without this, use its
+                       configured default or its only available model.
+                       Claude Code: required, e.g. sonnet or a full model ID.
+  --effort LEVEL       Reasoning level, e.g. high; auto works with OMP only;
+                       none omits the flag.
   --root PATH          Project root (default: the host's home directory).
   --project [NAME=]PATH  Add a favorite project; repeat for more favorites.
   --omp PATH           Override the OMP executable.
+  --claude PATH        Override the Claude Code executable.
   --hc PATH            Override the Herdr Core executable.
   --node PATH          Override the Node.js executable.
   --templates PATH     Override the Herdr Core templates directory.
@@ -302,14 +313,16 @@ function repoFile(name) {
 const runtime = host => `${host.home}/.herdr/octopus`;
 const templateArg = text => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
 
+// A built-in role's Herdr Core template, run by the host's default agent, and the runtime files that command needs.
+function render(role, host) {
+  const def = roles[role];
+  const { tail, files } = adapters[host.agent].template(role, def, host, { node: host.node, runtime: runtime(host), quote: templateArg });
+  const command = [...(host.on ? ['/usr/bin/env', `PATH=${host.path}`] : []), host.agents[host.agent].bin].map(templateArg).join(' ');
+  return { text: `---\ndescription: ${def.description}\ncommand: ${command} ${tail}\n---\n${def.system}`, files };
+}
+
 export function template(role, host) {
-  const text = repoFile(`templates/octopus-${role}.md`);
-  const marker = /^command: omp --no-extensions -e "\{\{BRIDGE\}\}"(?= )/m;
-  if (!marker.test(text)) throw new Error(`Invalid command in templates/octopus-${role}.md.`);
-  const args = [...(host.on ? ['/usr/bin/env', `PATH=${host.path}`] : []), host.omp].map(templateArg).join(' ');
-  const effort = host.effort ? ` --thinking ${templateArg(host.effort)}` : '';
-  const mcp = host.mcp ? ' --octopus-mcp=all' : '';
-  return text.replace(marker, () => `command: ${args} --no-extensions -e ${templateArg(`${runtime(host)}/bridge.ts`)}${mcp} --model ${templateArg(host.model)}${effort}`);
+  return render(role, host).text;
 }
 
 export function makePlan(host, data, appHome, options) {
@@ -320,9 +333,14 @@ export function makePlan(host, data, appHome, options) {
   const hostConfig = `${dir}/hosts.json`;
   for (const file of runtimeFiles) add(`${dir}/${file}`, `runtime/${file}`);
   add(hostConfig, 'runtime/hosts.json', json(data));
-  for (const role of roles) {
+  for (const role of roleIds) {
     const file = `octopus-${role}.md`;
-    add(`${host.templates}/${file}`, `templates/${file}`, template(role, host));
+    const rendered = render(role, host);
+    add(`${host.templates}/${file}`, `templates/${file}`, rendered.text);
+    // Roles share these files. Two different texts for one path stay as two entries, which applyPlan rejects.
+    for (const { path: name, text } of rendered.files) {
+      if (!files.some(f => f.key === `runtime/${name}` && f.text === text)) add(`${dir}/${name}`, `runtime/${name}`, text);
+    }
   }
   let shortcuts;
   if (appHome) {
@@ -332,10 +350,12 @@ export function makePlan(host, data, appHome, options) {
       directories.push(dir);
       for (const file of entries) add(`${dir}/${file}`, `mods/${mod}/${file}`);
       // Herdr gives each mod its own import root.
-      if (mod === 'octopus-overview') for (const file of ['ui.js','roster.js','stages.js']) {
+      if (mod === 'octopus-overview') for (const file of ['ui.js','roster.js','stages.js','models.js']) {
         add(`${dir}/${file}`, `mods/${mod}/${file}`, repoFile(`mods/octopus/${file}`));
       }
       add(`${dir}/hosts.js`, `mods/${mod}/hosts.js`, hostsJS);
+      add(`${dir}/agents.js`, `mods/${mod}/agents.js`, repoFile('runtime/agents/meta.mjs'));
+      if (mod === 'octopus') add(`${dir}/roles.js`, `mods/${mod}/roles.js`, repoFile('runtime/roles.mjs'));
     }
     if (options.automations) for (const file of automations) {
       const key = `automations/${file}`;

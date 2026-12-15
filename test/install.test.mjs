@@ -6,6 +6,8 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as install from '../install.mjs';
+import { adapters } from '../runtime/agents/index.mjs';
+import { roles } from '../runtime/roles.mjs';
 
 // A namespace import: a function that a later step exports is undefined until then, so only its tests fail.
 const { parseArgs, settings, template, makePlan, applyPlan, localInfo, remoteInfo } = install;
@@ -223,4 +225,84 @@ test('an install from before agents existed upgrades in place', () => {
   const moved = { ...host, root: path.join(home, 'Projects') };
   assert.throws(() => applyPlan(makePlan(moved, { hosts: [moved], projects: [] }, null, {}), true, fs, path),
     /Keep the installed hosts, order and project roots/);
+});
+
+// How install.mjs quoted template arguments before templates came from roles.mjs.
+const quote = text => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
+const fixtures = new URL('./fixtures/templates/', import.meta.url);
+const fixture = role => fs.readFileSync(new URL(`octopus-${role}.md`, fixtures), 'utf8');
+const fixtureRoles = fs.readdirSync(fixtures).map(name => name.match(/^octopus-(.+)\.md$/)[1]);
+
+test('templates for a local OMP host are byte for byte the templates installed before agents', () => {
+  assert.equal(fixtureRoles.length, 8);
+  const home = '/home/a "b"/$x';
+  const ompHost = args => settings(parseArgs(args).hosts[0], { ...info({ omp: bins.omp }), home }, bins.hc, machine());
+  for (const host of [ompHost([]), { ...ompHost(['--effort', 'none']), mcp: true }]) {
+    const bridge = `${host.home}/.herdr/octopus/bridge.ts`;
+    const command = `${quote(host.omp)} --no-extensions -e ${quote(bridge)}${host.mcp ? ' --octopus-mcp=all' : ''} --model ${quote(host.model)}${host.effort ? ` --thinking ${quote(host.effort)}` : ''}`;
+    for (const role of fixtureRoles) {
+      assert.equal(template(role, host), fixture(role).replace('omp --no-extensions -e "{{BRIDGE}}"', () => command), role);
+    }
+  }
+});
+
+test('a remote template starts the agent through /usr/bin/env and the launch PATH', () => {
+  const host = settings(parseArgs(['--remote', 'studio']).hosts[1], info(), bins.hc, machine());
+  for (const role of fixtureRoles) {
+    const command = template(role, host).split('\n')[2];
+    assert.ok(command.startsWith(`command: "/usr/bin/env" "PATH=${host.path}" "${bins.omp}" --no-extensions -e "/home/ada/.herdr/octopus/bridge.ts" --model "lab/fast"`), command);
+  }
+});
+
+test('a Claude Code host renders Claude Code commands and installs their MCP file once', () => {
+  const home = folder();
+  const host = settings(parseArgs(['--agent', 'claude', '--model', 'sonnet', '--effort', 'high']).hosts[0], { ...info(), home }, bins.hc, machine());
+  const ctx = { node: host.node, runtime: `${home}/.herdr/octopus`, quote };
+  const expected = new Map();
+  for (const role of fixtureRoles) {
+    const { tail, files } = adapters.claude.template(role, roles[role], host, ctx);
+    const text = template(role, host);
+    assert.match(text, /^---\ndescription: .*\ncommand: "\/opt\/bin\/claude" --model "sonnet" --effort "high" /);
+    assert.equal(text, fixture(role).replace(/^command: .*$/m, () => `command: ${quote(bins.claude)} ${tail}`), role);
+    for (const file of files) expected.set(file.path, file.text);
+  }
+  assert.deepEqual([...expected.keys()], ['static/claude-mcp.json']);
+  const plan = makePlan(host, { hosts: [host], projects: [] }, null, {});
+  const mcp = plan.files.filter(file => file.key === 'runtime/static/claude-mcp.json');
+  assert.deepEqual(mcp, [{ dest: `${ctx.runtime}/static/claude-mcp.json`, key: 'runtime/static/claude-mcp.json', text: expected.get('static/claude-mcp.json') }]);
+});
+
+const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'report.mjs', 'roles.mjs',
+  'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs'];
+const repoText = name => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+
+test('the plan installs every runtime file and gives each mod its generated modules', () => {
+  const home = folder();
+  const app = path.join(home, 'app');
+  const host = settings(parseArgs([]).hosts[0], { ...info(), home }, bins.hc, machine());
+  const plan = makePlan(host, { hosts: [host], projects: [] }, app, {});
+  const dir = `${home}/.herdr/octopus`;
+  const entry = key => plan.files.find(file => file.key === key);
+  for (const name of runtimeFiles) assert.deepEqual(entry(`runtime/${name}`), { dest: `${dir}/${name}`, key: `runtime/${name}`, text: repoText(`runtime/${name}`) });
+  for (const name of ['opinion', 'reports', 'agents', 'sessions', 'static']) assert.ok(plan.directories.includes(`${dir}/${name}`), name);
+  for (const mod of ['octopus', 'octopus-fleet', 'octopus-overview']) {
+    assert.equal(entry(`mods/${mod}/agents.js`).text, repoText('runtime/agents/meta.mjs'));
+    assert.equal(entry(`mods/${mod}/agents.js`).dest, `${app}/mods/${mod}/agents.js`);
+    assert.match(entry(`mods/${mod}/hosts.js`).text, /^\/\/ Generated by install\.mjs/);
+  }
+  assert.equal(entry('mods/octopus/roles.js').text, repoText('runtime/roles.mjs'));
+  assert.deepEqual(plan.files.filter(file => file.key.endsWith('/roles.js')).map(file => file.key), ['mods/octopus/roles.js']);
+  for (const file of ['ui.js', 'roster.js', 'stages.js', 'models.js']) assert.equal(entry(`mods/octopus-overview/${file}`).text, repoText(`mods/octopus/${file}`));
+  assert.equal(plan.files.some(file => file.key.startsWith('runtime/static/')), false);
+  const destinations = plan.files.map(file => file.dest);
+  assert.equal(new Set(destinations).size, destinations.length);
+  assert.deepEqual(applyPlan(plan, true, fs, path), { warnings: [] });
+});
+
+test('--help explains the agent options and that OMP is optional', () => {
+  const result = spawnSync(process.execPath, [installer, '--help'], { encoding: 'utf8', env: isolated() });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^Each host needs Herdr Core and at least one agent: OMP or Claude Code\.$/m);
+  assert.match(result.stdout, /^ {2}--agent ID {11}Default agent: omp or claude\./m);
+  assert.match(result.stdout, /^ {2}--claude PATH {8}Override the Claude Code executable\.$/m);
 });

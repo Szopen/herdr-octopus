@@ -67,11 +67,16 @@ export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = 
     skills:{mode:profile.mode, ids:chosenSkills(profile)}, context:role !== 'opinion', job:job || null,
     team:manage ? {id:teamId, members:Object.fromEntries(peers.map(m=>[m.key,m.title]))} : null};
 }
+// A parallel step allows only read-only MCP tools, so an agent that cannot filter them gets none.
+// Stricter than asked, so it runs, but the person is told.
+export const parallelMcpOff = (h, profile, agent, parallel) => Boolean(parallel && (profile.mcp ?? h.mcp) && !agentOf(agent).mcp.includes('read'));
+// notes: sentences about stricter settings the launch uses in place of the profile's.
 // In a team, the error names the member whose profile failed.
 export async function agentCommand(h, cwd, role, profile, exec, opts) {
   try {
     const spec = buildSpec(h,cwd,role,profile,opts);
     const {argv, promptArgs} = await callRuntime(h,cwd,exec,['prepare',JSON.stringify(spec)]);
-    return {argv, promptArgs, agent:spec.agent, session:spec.session};
+    const notes = parallelMcpOff(h,profile,spec.agent,opts?.parallel) ? [`MCP is off for this parallel step: ${agentOf(spec.agent).title} cannot limit your MCP servers to read-only tools.`] : [];
+    return {argv, promptArgs, agent:spec.agent, session:spec.session, notes};
   } catch (err) { throw new Error(`${h.title} · ${roleName({role,type:opts?.type}) || role}: ${bare(h,err)}`); }
 }

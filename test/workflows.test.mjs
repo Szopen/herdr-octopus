@@ -610,6 +610,25 @@ test('MCP defaults reach every team member; per-profile opt-out and parallel rea
   assert.throws(()=>validateProfile({...profile,mcp:'yes'},story.id,false),/MCP/);
 });
 
+test('MCP switched off for a parallel step is reported by agentCommand and preflight',async()=>{
+  const h={...hosts[1],mcp:true}, p={...customProfile(author),agent:'claude',model:'sonnet'};
+  const notes=async(host,profile,parallel)=>(await agentCommand(host,dir,author.id,profile,exec,{type:author,parallel,job:id,session:id})).notes;
+  const off='MCP is off for this parallel step: Claude Code cannot limit your MCP servers to read-only tools.';
+  assert.deepEqual(await notes(h,p,true),[off]);
+  assert.deepEqual(await notes(hosts[1],{...p,mcp:true},true),[off]);
+  for (const [host,profile,parallel] of [[h,p,false],[h,{...p,mcp:false},true],[hosts[1],p,true],[h,{...p,agent:'omp',model:'lab/deep'},true]]) {
+    assert.deepEqual(await notes(host,profile,parallel),[]);
+  }
+  const reviewer={...step(1,'reviewer'),profile:{...await baseProfile(hosts[1],'reviewer',false,read),agent:'claude',model:'sonnet'}};
+  const planner=step(1,'plan','',true);
+  try {
+    hosts[1].mcp=true;
+    assert.deepEqual(await preflight([reviewer,planner],paths,exec),['studio · Sonnet, Lab Fast · MCP off for parallel Claude Code steps']);
+    assert.deepEqual(await preflight([reviewer,{...planner,parallel:false}],paths,exec),['studio · Sonnet, Lab Fast']);
+  } finally { delete hosts[1].mcp; }
+  assert.deepEqual(await preflight([reviewer,planner],paths,exec),['studio · Sonnet, Lab Fast']);
+});
+
 test('MCP discovered after startup is callable only under the selected policy and cannot grant other tools',async()=>{
   const search={name:'mcp__cortex_knowledge_search',mcpServerName:'cortex',mcpToolName:'knowledge_search',mcpReadOnlyHint:true};
   const list={name:'mcp__cortex_domain_list',mcpServerName:'cortex',mcpToolName:'domain_list'};

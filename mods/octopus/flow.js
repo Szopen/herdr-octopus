@@ -1,6 +1,6 @@
 import { hosts } from './hosts.js';
 import { agentOf, compareVersions } from './agents.js';
-import { baseProfile, canEdit, validateProfile } from './profiles.js';
+import { baseProfile, canEdit, parallelMcpOff, validateProfile } from './profiles.js';
 import { bare, listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
 import { stages } from './stages.js';
@@ -75,15 +75,16 @@ export function folder(s, paths) {
 export async function preflight(steps, paths, exec, defaults = [], team = false) {
   validate(steps,team,defaults);
   const unique = new Map();
-  for (const s of steps) {
+  for (const group of stages(steps)) for (const s of group) {
     const h = hosts[s.host], cwd = folder(s, paths), key = s.host + ':' + cwd;
     // Check the profile the launch will use, a role's default included, against the agent that runs it.
     const profile = s.profile || await baseProfile(h,s.role,team,null,s.type), choice = selection(h,profile,defaults[s.host]);
     validateProfile(profile,s.role,team,choice.agent,h);
-    if (!unique.has(key)) unique.set(key, { h, cwd, choices: [] });
+    if (!unique.has(key)) unique.set(key, { h, cwd, choices: [], off: new Set() });
     unique.get(key).choices.push(choice);
+    if (parallelMcpOff(h,profile,choice.agent,group.length > 1)) unique.get(key).off.add(agentOf(choice.agent).title);
   }
-  return Promise.all([...unique.values()].map(async ({ h, cwd, choices }) => {
+  return Promise.all([...unique.values()].map(async ({ h, cwd, choices, off }) => {
     try {
       const ids = [...new Set(choices.map(c => c.agent))];
       for (const id of ids) {
@@ -93,7 +94,7 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
       }
       const catalogs = Object.fromEntries(await Promise.all(ids.map(async id => [id, await listModels(h,id,cwd,exec)])));
       const selected = new Set(choices.map(c => requireModel(h,catalogs[c.agent],c).name));
-      return `${h.title} · ${[...selected].join(', ')}`;
+      return `${h.title} · ${[...selected].join(', ')}` + (off.size ? ` · MCP off for parallel ${[...off].join(', ')} steps` : '');
     } catch (err) { throw new Error(`${h.title} · ${cwd}: ${bare(h,err)}`); }
   }));
 }

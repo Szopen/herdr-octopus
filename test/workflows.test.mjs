@@ -147,7 +147,7 @@ test('a profile is checked against the agent that runs it', async () => {
   assert.throws(()=>validateProfile({...p,mode:'auto',skills:skill,tools:['grep']},author.id,false,'claude'),/allow the read tool/);
   assert.throws(()=>validateProfile({...p,model:'opus'},author.id,false),/Choose a provider and model from the list\./);
   validateProfile({...p,model:'opus'},author.id,false,'claude');
-  assert.throws(()=>validateProfile({...p,agent:'claude',model:'lab/deep'},author.id,false),/exact ID/);
+  assert.throws(()=>validateProfile({...p,agent:'claude',model:'-lab'},author.id,false),/exact ID/);
   const { mcp } = agents.claude;
   try {
     agents.claude.mcp = ['off'];
@@ -403,7 +403,9 @@ test('models come from the agent on the target; only an open catalog accepts an 
   assert.equal(claude.open,true);
   assert.equal(requireModel(h,claude,{agent:'claude',model:'opus',effort:'max'}).id,'opus');
   assert.equal(requireModel(h,claude,{agent:'claude',model:'claude-fable-5-2',effort:'high'}).name,'claude-fable-5-2');
-  assert.throws(()=>requireModel(h,claude,{agent:'claude',model:'lab/deep',effort:''}),/unavailable/);
+  // Bedrock and Vertex IDs hold ':', '@' and '/'; a leading '-' or a space is never an ID.
+  assert.equal(requireModel(h,claude,{agent:'claude',model:'us.anthropic.claude-opus-v1:0',effort:''}).id,'us.anthropic.claude-opus-v1:0');
+  assert.throws(()=>requireModel(h,claude,{agent:'claude',model:'lab deep',effort:''}),/unavailable/);
   assert.throws(()=>requireModel(h,claude,{agent:'claude',model:'claude-fable-5-2',effort:'auto'}),/does not support auto reasoning/);
   await assert.rejects(listModels(h,'gemini',dir,exec),/Unknown agent: gemini/);
   await assert.rejects(callRuntime(h,dir,async()=>({code:1,stdout:'',stderr:''}),['models','omp']),/studio · The Octopus runtime failed\./);

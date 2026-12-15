@@ -48,6 +48,36 @@ export function validateProfile(p, role, team, agent = p.agent || 'omp', h = nul
   const skills = chosenSkills(p);
   if ((p.mode === 'pick' && !skills.length) || (skills.length && !p.tools.includes('read'))) throw new Error('Select at least one skill and allow the read tool.');
 }
+export const approvalNames = {write:'Writes and custom tools', 'always-ask':'Every tool'};
+export const modeNames = {auto:'Discovery', pick:'Selected only', none:'Off'};
+// The editor's working copy; the stored profile is never changed. Before agents existed the editor kept a
+// skill list that the launch ignored (see chosenSkills). Saving writes agent '', which would send it.
+export function openProfile(p) {
+  const ignored = p.agent === undefined && p.mode !== 'pick';
+  return {...p, tools:[...(p.tools || [])], skills:ignored ? [] : [...(p.skills || [])]};
+}
+// What the editor shows for an agent: the working copy fitted to it, never weakened. A tool the agent lacks
+// is left out, which is stricter, and named in hidden. An approval or skill setting it lacks is cleared, never
+// replaced, and named in choose until the person picks one of the agent's own.
+export function fitProfile(p, agent) {
+  const a = agentOf(agent);
+  const approval = a.approvals.includes(p.approval) ? p.approval : null, mode = a.skills.includes(p.mode) ? p.mode : null;
+  return {profile:{...p, tools:p.tools.filter(k => a.tools.includes(k)), approval, mode},
+    hidden:p.tools.filter(k => !a.tools.includes(k)), choose:[...(approval ? [] : ['approval']), ...(mode ? [] : ['mode'])]};
+}
+// Names a setting of p that the agent does not have, so the person chooses one of its own.
+export function chooseAgain(p, agent, setting) {
+  const {title} = agentOf(agent);
+  return setting === 'approval' ? `Choose an approval setting: ${title} has no “${approvalNames[p.approval] || p.approval}” option.` :
+    `Choose a skill setting: ${title} has no “${modeNames[p.mode] || p.mode}” option.`;
+}
+// The profile the editor saves for the agent: the fitted copy with fields from the other pages.
+export function fitForSave(p, agent, fields) {
+  const fit = fitProfile(p,agent);
+  if (fit.choose.length) throw new Error(fit.choose.map(setting => chooseAgain(p,agent,setting)).join(' '));
+  const out = {...fit.profile, ...fields};
+  return {...out, skills:out.mode === 'none' ? [] : out.skills};
+}
 // For OMP the adapter adds the roster lines, so the final prompt is unchanged.
 export function buildSpec(h, cwd, role, profile, {teamId,project,type,members = [],parallel,job,session} = {}) {
   const choice = selection(h,profile,project), a = agentOf(choice.agent);

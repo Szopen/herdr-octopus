@@ -160,6 +160,34 @@ test('only the latest of overlapping catalog loads may show its result', () => {
   assert.deepEqual([first(),second(),third()],[false,false,true]);
 });
 
+test('fitting a profile to an agent leaves out tools it lacks and names settings to choose again, never substituting', () => {
+  const p = profiles.openProfile(stored);
+  assert.deepEqual(p,{...stored});
+  assert.deepEqual(profiles.fitProfile(p,'omp'),{profile:p,hidden:[],choose:[]});
+  const claude = profiles.fitProfile(p,'claude');
+  assert.deepEqual(claude,{profile:{...p,tools:roles.developer.tools,mode:null},hidden:['ast_edit'],choose:['mode']});
+  assert.equal(profiles.chooseAgain(p,'claude','mode'),'Choose a skill setting: Claude Code has no “Selected only” option.');
+  const lite = profiles.fitProfile(p,'lite');
+  assert.deepEqual([lite.profile.approval,lite.profile.mode,lite.choose],[null,null,['approval','mode']]);
+  assert.throws(() => profiles.fitForSave(p,'lite',{}),{message:'Choose an approval setting: Lite has no “Every tool” option. '+
+    'Choose a skill setting: Lite has no “Selected only” option.'});
+  // Fitting never changes the working copy, so the original agent gets everything back.
+  assert.deepEqual(p,{...stored});
+  // Once the person picks the agent's own settings, the copy saves without the missing tool.
+  const picked = {...p,approval:'write',mode:'none'};
+  assert.deepEqual(profiles.fitForSave(picked,'lite',{agent:'lite',model:'sonnet'}),
+    {...picked,tools:roles.developer.tools,skills:[],agent:'lite',model:'sonnet'});
+  assert.deepEqual(profiles.fitForSave(p,'omp',{system:'Build.'}),{...p,system:'Build.'});
+});
+
+test('a profile saved before agents existed opens without the skills its launch ignored', () => {
+  const legacy = {system:'Review.',first:'',model:'',effort:'',approval:'write',tools:['read'],mode:'auto',skills:['~/.claude/skills/a']};
+  assert.deepEqual(profiles.openProfile(legacy),{...legacy,skills:[]});
+  assert.deepEqual(profiles.openProfile({...legacy,mode:'pick'}),{...legacy,mode:'pick'});
+  assert.deepEqual(profiles.openProfile({...legacy,agent:''}),{...legacy,agent:''});
+  assert.deepEqual(profiles.openProfile({system:'x',first:'',mode:'none'}),{system:'x',first:'',mode:'none',tools:[],skills:[]});
+});
+
 test('the model picker applies a typed model ID on save, refuses one it cannot use and clears it when a row is chosen', async () => {
   world.exec = runtime();
   const picker = new ModelPicker(hosts[0],dir,{agent:'claude',model:'sonnet',effort:'high'},ompDefault,'Machine default');
@@ -202,5 +230,69 @@ test('a late catalog from an earlier load never replaces a later one', async () 
     // Answer every load, so no later test waits on one.
     for (const answer of calls) answer();
     await settle();
+  }
+});
+
+test('switching a profile to another agent and back keeps everything the other agent could not show', async () => {
+  world.exec = runtime();
+  const {editor, out} = open(stored,ompDefault); await settle();
+  await click(editor,'agent-claude');
+  editor.page = 2;
+  assert.ok(shows(editor,'Not available on Claude Code: ast_edit'));
+  assert.equal(screen.checked.get('tool-ast_edit'),undefined);
+  editor.page = 1;
+  assert.ok(shows(editor,'Choose a skill setting: Claude Code has no “Selected only” option.'));
+  editor.page = 3;
+  await click(editor,'inherit-model');
+  editor.page = 2;
+  assert.equal(shows(editor,'Not available on Claude Code: ast_edit'),false);
+  assert.equal(screen.checked.get('tool-ast_edit'),true);
+  await click(editor,'save-profile');
+  assert.equal(editor.error,'');
+  assert.deepEqual(out.saved,stored);
+});
+
+test('opening and cancelling changes nothing, and saving without edits stores the same profile', async () => {
+  world.exec = runtime();
+  for (const project of [ompDefault,claudeDefault]) {
+    const {editor, out} = open(stored,project); await settle();
+    for (const page of [0,1,2,3]) { editor.page = page; render(editor); }
+    await click(editor,'cancel-profile');
+    assert.deepEqual(out,{cancelled:true});
+  }
+  const own = freeze({...stored,agent:'claude',model:'sonnet',effort:'high',approval:'write',tools:roles.developer.tools,mode:'auto'});
+  const {editor, out} = open(own,ompDefault); await settle();
+  await click(editor,'save-profile');
+  assert.equal(editor.error,'');
+  assert.deepEqual(out.saved,own);
+});
+
+test('under a Claude Code project default, a Selected only profile is saved only after a skill setting is chosen', async () => {
+  world.exec = runtime();
+  const {editor, out} = open(stored,claudeDefault); await settle();
+  await click(editor,'page-0');
+  await click(editor,'save-profile');
+  assert.equal(editor.error,'Choose a skill setting: Claude Code has no “Selected only” option.');
+  assert.equal(out.saved,undefined);
+  await click(editor,'page-1');
+  await click(editor,'mode-auto');
+  await click(editor,'save-profile');
+  assert.equal(editor.error,'');
+  assert.deepEqual(out.saved,{...stored,tools:roles.developer.tools,mode:'auto'});
+  // The editor checks the profile as the launch does, with the machine's MCP default.
+  const mcp = open(freeze({...stored,mode:'auto',mcp:true}),claudeDefault); await settle();
+  await click(mcp.editor,'save-profile');
+  assert.equal(mcp.editor.error,'Claude Code cannot ask for approval on tools from your own MCP servers. Switch MCP access off or choose approval for writes.');
+  assert.equal(mcp.out.saved,undefined);
+});
+
+test('a profile saved before agents existed is saved with agent \'\' and without the skills its launch ignored', async () => {
+  world.exec = runtime();
+  const legacy = freeze({system:'Review the change.',first:'',model:'',effort:'',approval:'write',tools:['read','grep'],mode:'auto',skills:[skills[0].id]});
+  for (const [profile, saved] of [[legacy,{...legacy,agent:'',skills:[]}],[freeze({...legacy,mode:'pick'}),{...legacy,mode:'pick',agent:''}]]) {
+    const {editor, out} = open(profile,ompDefault,'reviewer',false); await settle();
+    await click(editor,'save-profile');
+    assert.equal(editor.error,'');
+    assert.deepEqual(out.saved,saved);
   }
 });

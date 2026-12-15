@@ -30,7 +30,7 @@ hc --version
 node install.mjs --root "~/Projects" --keys
 ```
 
-Replace `~/Projects` with the parent directory of your checkouts. Without `--root`, Fleet scans the immediate children of your home folder. The installer finds OMP and Claude Code on each computer. OMP is the default agent when it is installed; pass `--agent claude` to make Claude Code the default. For OMP the installer uses the configured default model if it resolves to an exact chat model, or the only available model. If it cannot choose unambiguously, copy a `selector` from `omp models --json --no-extensions` and run:
+Replace `~/Projects` with the parent directory of your checkouts. Without `--root`, Fleet scans the immediate children of your home folder. The installer finds OMP and Claude Code on each computer. OMP is the default agent when it is installed; pass `--agent claude` to make Claude Code the default. An agent older than its minimum version is left out with a warning; if it would have been the default, the installer stops and says what to do. For OMP the installer uses the configured default model if it resolves to an exact chat model, or the only available model. If it cannot choose unambiguously, copy a `selector` from `omp models --json --no-extensions` and run:
 
 ```sh
 node install.mjs --root "~/Projects" --model "provider/model-id" --keys
@@ -64,9 +64,11 @@ Every role runs on the agent you choose for it. The default comes from the machi
 | Skills | Discovery, selected only, or off | Discovery plus selected, or off |
 
 - **Mixing agents.** A team or a flow can use both. The manager’s `team` tool works on either agent and can address teammates on either.
+- **Approval on every tool.** On Claude Code this cannot be combined with your own MCP servers, because their tools could run without a prompt. Switch MCP access off for that role, or use approval for writes.
+- **Reports.** If Claude Code ends a turn while background work is still running, the stage report is held back. Collect again when it has finished.
 - **Claude Code model IDs** cannot be checked before launch. A wrong ID shows as an error in that agent’s terminal.
 - **Session files.** For each launch Octopus writes that agent’s settings under `~/.herdr/octopus/sessions/` on the computer where it runs, and removes them a day after its terminal has closed. Octopus does not change your own agent settings or the project folder.
-- **Claude Code prompts.** A folder Claude Code has not seen shows its trust prompt in the terminal. If you choose “don’t ask again” in an approval prompt, Claude Code itself saves that rule to `.claude/settings.local.json` in the project.
+- **Claude Code prompts.** A folder Claude Code has not seen shows its trust prompt in the terminal. If you choose “don’t ask again” in an approval prompt, Claude Code itself saves that rule to `.claude/settings.local.json` in the project. Once you trust a folder, its own `.claude/settings.json` still loads. Octopus sets each session to keep asking before edits, shell commands and web access even if that file allows them, but hooks defined there run in every role.
 - **Windows.** Claude Code on a Windows controller is untested.
 
 ## Manager-led teams
@@ -148,11 +150,11 @@ Add `--automations` to install three **disabled** Herdr Workspaces examples: wee
 
 ## Data, updates and removal
 
-Octopus runs local programs and can run programs on selected remote hosts through `hc`. Tool restrictions are not an OS sandbox. Read the role instructions and enable only trusted skills and tools. Prompts, outputs and project data may reach your chosen provider. Never put secrets in saved instructions or handoffs.
+Octopus runs local programs and can run programs on selected remote hosts through `hc`. Tool restrictions are not an OS sandbox. The read-only Git tool ignores hooks, filters and lazy fetches that a repository configures. Read the role instructions and enable only trusted skills and tools. Prompts, outputs and project data may reach your chosen provider. Never put secrets in saved instructions or handoffs.
 
 - Desktop mods: `octopus`, `octopus-fleet` and `octopus-overview` under `~/.config/herdr-app/mods/` (or `HERDR_APP_HOME/mods/`). Herdr stores profiles, paths, recipes, tasks and recent runs in its shared state under `octopus.*`.
 - Per host: `~/.herdr/octopus/` contains the generated configuration, agent adapters, OMP extensions, per-launch session files, reports and the install manifest. Each report keeps up to 5,000 characters of the final response; use the terminal for longer output. Herdr Core templates are `octopus-*.md` under its configured templates folder. The optional automation files go in `~/.herdr/automations/` on the controller.
-- **Update:** pull the repository and repeat your original install command with the same host order, project roots, favorites and options. Append new hosts at the end. Replaced managed files are backed up under `~/.herdr/octopus/backup-*`. The installer refuses to overwrite unrelated files.
+- **Update:** pull the repository and repeat your original install command with the same host order, project roots, favorites and options. Append new hosts at the end. Replaced managed files are backed up under `~/.herdr/octopus/backup-*`. The installer refuses to overwrite unrelated files. If a run stops partway, the error names the machines that were already updated; running the same command again is safe.
 - **Remove:** stop sync, disable automations and close any Octopus agents you no longer need. Review `.install-manifest.json` under the runtime folder on each machine. Remove only the listed Octopus files and optional bindings you added. Preserve any reports or backups you want, then remove the runtime folder. Do not delete Herdr’s shared state or your projects.
 
 ## Troubleshooting and verification
@@ -160,8 +162,8 @@ Octopus runs local programs and can run programs on selected remote hosts throug
 - **The manager only writes a plan:** use **Team**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
 - **An existing team still shows an old tool error:** agents load their tools at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.
 - **No model or missing skill:** check that agent’s sign-in on the target; for OMP, also run `omp models --json --no-extensions` there. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
-- **An agent is missing from the picker:** it was not found on that computer at install time. Install it, sign in, and run the installer again with the same options.
-- **Missing report:** open the step’s terminal and check for an approval, cancellation or error. Only a completed final response becomes a handoff.
+- **An agent is missing from the picker:** it was not found on that computer at install time, or it is older than its minimum version (the installer prints a warning). Install or update it, sign in, and run the installer again with the same options.
+- **Missing report:** open the step’s terminal and check for an approval, cancellation or error. Only a completed final response becomes a handoff. A Claude Code step that paused for background work reports after that work has finished.
 - **Missing panel or template:** run `hc templates --json` and `herdr-app check` on each installed mod folder. Check `herdr-app status` for loading errors. Verify that the installer and the running app use the same home directories.
 - **Development:** `node --test test/*.test.mjs` exercises the agent adapters, the installer’s plan, routing, roster changes, launch permissions, exact model selection, handoffs and sync readiness using temporary host settings. It does not contact a model or a remote.
 

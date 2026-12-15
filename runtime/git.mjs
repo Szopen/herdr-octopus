@@ -2,17 +2,21 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-// The read-only views of octopus_git, shared by mcp.mjs and bridge.ts.
+// The read-only views of octopus_git, shared by mcp.mjs and bridge.ts. Status and diffs stay
+// inside the project folder (-- .) and never read a submodule's files, which Git would do
+// with that submodule's own configuration.
 export const views = {
-  status: ['status', '--short', '--branch', '--untracked-files=normal'],
-  staged: ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'],
-  diff: ['diff', '--no-ext-diff', '--no-textconv', '--no-color'],
+  status: ['status', '--short', '--branch', '--untracked-files=normal', '--ignore-submodules=dirty', '--', '.'],
+  staged: ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--', '.'],
+  diff: ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=dirty', '--', '.'],
   log: ['log', '-8', '--no-show-signature', '--oneline', '--no-color'],
 };
 
 // A repository's own configuration can name programs for Git to run. A read-only
 // agent may call octopus_git without approval, so none of them may run here.
-const guard = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit'];
+// diff.submodule=short: a full submodule diff runs Git in the submodule, with its programs.
+const guard = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit',
+  '-c', 'diff.submodule=short'];
 const filters = '^filter\\..+\\.(clean|smudge|process|required)$';
 
 // Only absolute PATH entries: a relative one is resolved in the project, which may hold its own git.
@@ -51,24 +55,53 @@ const inside = (root, target) => {
   const rel = path.relative(root, target);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+const real = target => {
+  try {
+    return fs.realpathSync.native(target);
+  } catch {
+    return null;
+  }
+};
+const isFile = target => {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+};
+
+// A .git file names the Git data to use. Git data that is this folder's own points back here:
+// a linked worktree's records this .git file, and a submodule's has this folder as core.worktree.
+async function pointsBack(data, top, worktree) {
+  let recorded = null;
+  try {
+    recorded = fs.readFileSync(path.join(data, 'gitdir'), 'utf8').trim();
+  } catch { /* Not a linked worktree. */ }
+  if (recorded && real(path.resolve(data, recorded)) === real(path.join(top, '.git'))) return true;
+  const value = (await worktree()).trim();
+  return value !== '' && real(path.resolve(data, value)) === real(top);
+}
 
 export async function runGit(args, cwd) {
   const git = findGit();
   const folder = fs.realpathSync.native(cwd);
   const options = { cwd, env: gitEnv(), encoding: 'utf8', maxBuffer: 4194304, timeout: 10000, windowsHide: true };
   const run = extra => call(git, [...guard, ...extra], options).catch(error => { throw failure(error); });
+  // Exit code 1 means Git found no such key.
+  const lookup = extra => call(git, [...guard, ...extra], options).catch(error => {
+    if (error.code === 1) return '';
+    throw failure(error);
+  });
   // core.worktree can point anywhere. Read only a work tree that holds this folder.
-  const top = (await run(['rev-parse', '--show-toplevel'])).trim();
+  const [top, gitDir] = (await run(['rev-parse', '--show-toplevel', '--git-dir'])).split('\n');
   if (!top || !inside(fs.realpathSync.native(top), folder)) {
     throw new Error(`Git reports a work tree that does not contain this folder (${top || 'none'}). Octopus reads Git only inside it.`);
   }
-  let names = '';
-  try {
-    names = await call(git, [...guard, 'config', '-z', '--name-only', '--get-regexp', filters], options);
-  } catch (error) {
-    // Exit code 1 means no filter is configured.
-    if (error.code !== 1) throw failure(error);
+  const data = path.resolve(folder, gitDir);
+  if (isFile(path.join(top, '.git')) && !await pointsBack(data, top, () => lookup(['config', '--local', '--get', 'core.worktree']))) {
+    throw new Error(`This folder’s .git file points to the Git data of another repository (${data}). Octopus reads Git only for this folder.`);
   }
+  const names = await lookup(['config', '-z', '--name-only', '--get-regexp', filters]);
   const blank = names.split('\0').filter(Boolean).flatMap(key => {
     // -c splits at the first '=', so such a name cannot be switched off.
     if (key.includes('=')) throw new Error(`Octopus cannot read Git here: the filter ${key} cannot be switched off.`);

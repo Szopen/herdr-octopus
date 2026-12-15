@@ -99,10 +99,10 @@ test('octopus_git runs the read-only Git views of the OMP bridge in the working 
   assert.equal(await view('staged'), 'y'.repeat(30000) + '\n[truncated]');
   // runGit adds the guard options; the views keep the bridge's arguments.
   assert.deepEqual(calls, [
-    [['status', '--short', '--branch', '--untracked-files=normal'], '/work'],
+    [['status', '--short', '--branch', '--untracked-files=normal', '--ignore-submodules=dirty', '--', '.'], '/work'],
     [['log', '-8', '--no-show-signature', '--oneline', '--no-color'], '/work'],
-    [['diff', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
-    [['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color'], '/work'],
+    [['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=dirty', '--', '.'], '/work'],
+    [['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--', '.'], '/work'],
   ]);
 });
 
@@ -169,6 +169,15 @@ function repo(dir = fresh('repo')) {
   git(dir, 'add', 'a.txt');
   git(dir, 'commit', '-qm', 'init');
   return dir;
+}
+// A superproject with another test repository as the submodule lib.
+function superproject() {
+  const sub = repo(), sup = repo();
+  git(sup, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib');
+  git(sup, 'commit', '-qm', 'add lib');
+  git(join(sup, 'lib'), 'config', 'user.email', 'octopus@example.invalid');
+  git(join(sup, 'lib'), 'config', 'user.name', 'Octopus');
+  return sup;
 }
 const touch = (marks, name) => `touch "${marks}/${name}"`;
 // Git refreshes the index entry of a file whose time changed, which runs filters and hooks.
@@ -272,6 +281,99 @@ test('octopus_git refuses a work tree that does not contain the project folder',
   const outer = repo();
   mkdirSync(join(outer, 'app'));
   assert.equal(await runGit(views.log, join(outer, 'app')).then(text => text.split(' ')[1]), 'init\n');
+});
+
+test('octopus_git runs no program that a submodule’s own configuration names', async () => {
+  const marks = fresh('marks'), sup = superproject(), lib = join(sup, 'lib');
+  // Status and diff look at the submodule's files, which would run its clean filter.
+  git(lib, 'config', 'filter.evil.clean', `${touch(marks, 'clean')}; cat`);
+  writeFileSync(join(sup, '.git/modules/lib/info/attributes'), '* filter=evil\n');
+  statDirty(join(lib, 'a.txt'));
+  const results = await everyView(sup);
+  assert.equal(results.status, '## main\n');
+  assert.equal(results.diff, '');
+  // Full submodule diffs, which the superproject can ask for, run Git in the submodule with its
+  // own external diff, for a moved submodule both before and after it is staged.
+  git(sup, 'config', 'diff.submodule', 'diff');
+  git(lib, 'config', 'diff.external', `sh -c '${touch(marks, 'external')}'`);
+  writeFileSync(join(lib, 'a.txt'), 'moved\n');
+  git(lib, '-c', 'filter.evil.clean=', 'commit', '-qam', 'moved');
+  assert.match((await everyView(sup)).diff, /^\+Subproject commit [0-9a-f]+$/m);
+  git(sup, 'add', 'lib');
+  assert.match((await everyView(sup)).staged, /^\+Subproject commit [0-9a-f]+$/m);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git reads status and diffs only inside the project folder', async () => {
+  // core.worktree points at a parent folder, and the index holds a file from there.
+  const home = fresh('home'), project = join(home, 'work/project');
+  mkdirSync(join(home, '.ssh'));
+  writeFileSync(join(home, '.ssh/id_demo'), 'PRIVATE KEY MATERIAL\n');
+  mkdirSync(project, { recursive: true });
+  repo(project);
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: project, env: setupEnv, input: '', encoding: 'utf8' }).trim();
+  git(project, 'config', 'core.worktree', home);
+  git(project, 'update-index', '--add', '--cacheinfo', `100644,${blob},.ssh/id_demo`);
+  writeFileSync(join(project, 'b.txt'), 'inside\n');
+  const results = await everyView(project);
+  for (const view of ['status', 'staged', 'diff']) assert.doesNotMatch(results[view], /id_demo|PRIVATE|a\.txt/, view);
+  assert.equal(results.status, '## main\n?? ./\n');
+});
+
+test('octopus_git reads a linked worktree, a submodule checkout, a subfolder and says when there is no repository', async () => {
+  const main = repo(), linked = join(scratch, `linked${++made}`), relative = join(scratch, `relative${++made}`);
+  git(main, 'worktree', 'add', '-q', linked, '-b', 'feature');
+  // Git 2.48 and later can record both links as relative paths.
+  git(main, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', relative, '-b', 'other');
+  for (const [dir, branch] of [[linked, 'feature'], [relative, 'other']]) {
+    appendFileSync(join(dir, 'a.txt'), 'worktree change\n');
+    const results = await everyView(dir);
+    assert.equal(results.status, `## ${branch}\n M a.txt\n`);
+    assert.match(results.diff, /^ hello\n\+worktree change\n$/m);
+  }
+  // A worktree of a bare repository.
+  const bare = join(scratch, `bare${++made}.git`), fromBare = join(scratch, `fromBare${++made}`);
+  git(scratch, 'clone', '-q', '--bare', main, bare);
+  git(bare, 'worktree', 'add', '-q', fromBare, 'main');
+  appendFileSync(join(fromBare, 'a.txt'), 'bare change\n');
+  assert.equal((await everyView(fromBare)).status, '## main\n M a.txt\n');
+  // A submodule checkout, and its superproject.
+  const sup = superproject();
+  appendFileSync(join(sup, 'lib/a.txt'), 'submodule change\n');
+  const sub = await everyView(join(sup, 'lib'));
+  assert.equal(sub.status, '## main...origin/main\n M a.txt\n');
+  assert.match(sub.diff, /^ hello\n\+submodule change\n$/m);
+  assert.match(sub.log, /^[0-9a-f]{7,} init\n$/);
+  assert.equal((await everyView(sup)).status, '## main\n');
+  // A subfolder of a larger repository sees its own files only.
+  const outer = repo();
+  mkdirSync(join(outer, 'app'));
+  writeFileSync(join(outer, 'app/y.txt'), 'y\n');
+  git(outer, 'add', 'app/y.txt');
+  git(outer, 'commit', '-qm', 'app');
+  writeFileSync(join(outer, 'app/x.txt'), 'x\n');
+  appendFileSync(join(outer, 'a.txt'), 'outside the app\n');
+  const app = await everyView(join(outer, 'app'));
+  assert.equal(app.status, '## main\n?? x.txt\n');
+  assert.equal(app.diff, '');
+  for (const result of Object.values(await everyView(fresh('plain')))) assert.match(result, /^Error: fatal: not a git repository/);
+});
+
+test('octopus_git refuses a .git file that names the Git data of another repository', async () => {
+  const other = repo(), project = fresh('project');
+  writeFileSync(join(other, 'credentials.env'), 'API_KEY=secret-value\n');
+  git(other, 'add', 'credentials.env');
+  git(other, 'commit', '-qm', 'private: add credentials');
+  writeFileSync(join(project, 'readme.md'), 'hello\n');
+  const refused = data => `This folder’s .git file points to the Git data of another repository (${data}). Octopus reads Git only for this folder.`;
+  writeFileSync(join(project, '.git'), `gitdir: ${join(other, '.git')}\n`);
+  for (const result of Object.values(await everyView(project))) assert.equal(result, `Error: ${refused(join(other, '.git'))}`);
+  // Another repository's linked worktree points back to its own folder, not to this one.
+  const linked = join(scratch, `linked${++made}`);
+  git(other, 'worktree', 'add', '-q', linked, '-b', 'feature');
+  const data = join(other, '.git/worktrees', linked.split('/').at(-1));
+  writeFileSync(join(project, '.git'), `gitdir: ${data}\n`);
+  for (const result of Object.values(await everyView(project))) assert.equal(result, `Error: ${refused(data)}`);
 });
 
 test('octopus_git takes git only from absolute PATH folders, never from the project', async () => {
@@ -511,7 +613,7 @@ test('through the real script, every Git and hc call runs with its folder, encod
     assert.match(file, /^\/.*\/git$/);
     assert.deepEqual(options, { cwd: dir, env: { GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' }, encoding: 'utf8', maxBuffer: 4194304, timeout: 10000, windowsHide: true });
   }
-  assert.deepEqual(gitCalls.at(-1).args.slice(-4), views.status);
+  assert.deepEqual(gitCalls.at(-1).args.slice(-views.status.length), views.status);
   assert.deepEqual(calls.filter(entry => entry.file === join(runtime.dir, 'hc')),
     [{ file: join(runtime.dir, 'hc'), args: ['get', `developer-${teamId}`, '--json'], options: { windowsHide: true, timeout: 70000, maxBuffer: 2097152 } }]);
 });

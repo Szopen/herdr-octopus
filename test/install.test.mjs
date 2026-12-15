@@ -508,3 +508,220 @@ test('--help explains the agent options and that OMP is optional', () => {
   assert.match(result.stdout, /^ {2}--agent ID {11}Default agent: omp or claude\./m);
   assert.match(result.stdout, /^ {2}--claude PATH {8}Override the Claude Code executable\.$/m);
 });
+
+// End to end: the real installer runs in a child process. A temporary folder holds this computer's home and the
+// home of one remote, studio. PATH holds only fake hc, omp and claude; Node.js starts by its absolute path. The fake
+// hc runs each command here with studio's home, as hc exec would there. Nothing reaches the network, a real agent or
+// the real home folder.
+let fakes;
+// The fake tools are shared, because some systems check each new executable on its first run.
+function fakeTools() {
+  if (fakes) return fakes;
+  const root = folder();
+  const bin = path.join(root, 'bin');
+  const node = path.join(root, 'node', 'node');
+  for (const dir of [bin, path.dirname(node)]) fs.mkdirSync(dir, { recursive: true });
+  fs.symlinkSync(process.execPath, node);
+  // The agents answer only what the installer asks. A .fake-<agent>-version file in a home sets that machine's version.
+  const omp = `#!/bin/sh
+v=19.6.1; [ -f "$HOME/.fake-omp-version" ] && read -r v < "$HOME/.fake-omp-version"
+case "$*" in
+  --version) echo "omp/$v" ;;
+  'config get modelRoles --json') echo '{"value":{"default":"lab/fast"}}' ;;
+  'config get defaultThinkingLevel --json') echo '{"value":"high"}' ;;
+  'models --json --no-extensions') echo '{"models":[{"kind":"chat","provider":"lab","id":"fast","selector":"lab/fast","thinking":["low","high"]}]}' ;;
+  *) echo "fake omp: unexpected $*" >&2; exit 64 ;;
+esac
+`;
+  const claude = `#!/bin/sh
+v=2.1.325; [ -f "$HOME/.fake-claude-version" ] && read -r v < "$HOME/.fake-claude-version"
+[ "$*" = --version ] || { echo "fake claude: unexpected $*" >&2; exit 64; }
+echo "$v (Claude Code)"
+`;
+  // Node.js rather than sh: a shell that starts Node.js is slow on some systems. studio's home must be a test folder.
+  const hc = `#!${node}
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const home = process.env.FAKE_STUDIO_HOME ?? '';
+if (args[0] !== 'exec' || args[1] !== '--on=studio' || !home.startsWith(${JSON.stringify(`${path.dirname(root)}${path.sep}octopus-install-`)})) {
+  console.error('fake hc: unexpected ' + args.join(' '));
+  process.exit(64);
+}
+const argv = args.slice(args.indexOf('--') + 1);
+const input = args.includes('-i') ? fs.readFileSync(0) : '';
+const result = spawnSync(argv[0], argv.slice(1), { input, stdio: ['pipe', 'inherit', 'inherit'], env: { HOME: home, PATH: '/usr/bin:/bin' } });
+if (result.error) console.error(result.error.message);
+// FAKE_AFTER_STUDIO_INSTALL names a file to create once studio is installed, so that a later step fails.
+const after = process.env.FAKE_AFTER_STUDIO_INSTALL;
+if (after && result.status === 0 && argv.some(arg => arg.includes(', false, fs, '))) {
+  fs.mkdirSync(require('node:path').dirname(after), { recursive: true });
+  fs.writeFileSync(after, '// Another program\\n');
+}
+process.exit(result.status ?? 1);
+`;
+  for (const [name, text] of Object.entries({ omp, claude, hc })) fs.writeFileSync(path.join(bin, name), text, { mode: 0o755 });
+  return fakes = { bin, names: ['omp', 'claude', 'hc'] };
+}
+
+function world() {
+  const { bin, names } = fakeTools();
+  const root = folder();
+  const home = path.join(root, 'home');
+  const studio = path.join(root, 'studio');
+  const studioBin = path.join(studio, '.local', 'bin');
+  for (const dir of [home, studioBin]) fs.mkdirSync(dir, { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(studioBin, 'node'));
+  for (const name of names) fs.symlinkSync(path.join(bin, name), path.join(studioBin, name));
+  const env = { HOME: home, HERDR_APP_HOME: path.join(home, 'app'), XDG_CONFIG_HOME: path.join(home, 'config'), PATH: bin, FAKE_STUDIO_HOME: studio };
+  const run = (args, extra = {}) => spawnSync(process.execPath, [installer, ...args],
+    { cwd: root, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extra } });
+  return { root, home, studio, bin, studioBin, env, run, app: env.HERDR_APP_HOME,
+    templates: path.join(env.XDG_CONFIG_HOME, 'herdr-core', 'templates'), studioTemplates: path.join(studio, '.config', 'herdr-core', 'templates') };
+}
+const inside = (w, dir) => dir.startsWith(w.root + path.sep);
+const read = file => fs.readFileSync(file, 'utf8');
+
+// Every folder and file under dir with its content, to compare a machine before and after a run.
+function snapshot(dir) {
+  const entries = {};
+  const walk = current => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const file = path.join(current, entry.name);
+      entries[path.relative(dir, file)] = entry.isDirectory() ? 'folder' : entry.isSymbolicLink() ? `link ${fs.readlinkSync(file)}` : read(file);
+      if (entry.isDirectory()) walk(file);
+    }
+  };
+  walk(dir);
+  return entries;
+}
+
+test('end to end: a clean install sets up this computer and a remote', { skip: process.platform === 'win32' }, () => {
+  const w = world();
+  assert.ok(inside(w, w.env.HOME), w.env.HOME);
+  const result = w.run(['--root', '~/Projects', '--remote', 'studio', '--project', 'Game=~/game']);
+  assert.equal(result.stderr, '');
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, 'Installed Octopus on this computer and 1 remote(s). Open Octopus from the Herdr command palette.\n');
+  const local = JSON.parse(read(path.join(w.home, '.herdr', 'octopus', 'hosts.json')));
+  const studio = JSON.parse(read(path.join(w.studio, '.herdr', 'octopus', 'hosts.json')));
+  const found = dir => ({ omp: { bin: `${dir}/omp`, version: '19.6.1' }, claude: { bin: `${dir}/claude`, version: '2.1.325' } });
+  assert.deepEqual(local.hosts.map(h => [h.title, h.on, h.home, h.root, h.agent, h.agents, h.model, h.effort]), [
+    ['Local', null, w.home, `${w.home}/Projects`, 'omp', found(w.bin), 'lab/fast', 'high'],
+    ['studio', 'studio', w.studio, w.studio, 'omp', found(w.studioBin), 'lab/fast', 'high'],
+  ]);
+  assert.deepEqual(local.projects, [{ name: 'Game', host: 1, path: `${w.studio}/game` }]);
+  assert.deepEqual(studio, { hosts: [{ ...local.hosts[1], on: null }], projects: [{ name: 'Game', host: 0, path: `${w.studio}/game` }] });
+  // Each machine holds exactly the plan the installer builds from its hosts.json, and the manifest owns all of it.
+  for (const plan of [makePlan(local.hosts[0], local, w.app, {}), makePlan(local.hosts[1], studio, null, {})]) {
+    for (const file of plan.files) assert.equal(read(file.dest), file.text, file.dest);
+    assert.deepEqual(JSON.parse(read(path.join(plan.dir, '.install-manifest.json'))).files, plan.files.map(file => file.dest).sort());
+  }
+  for (const home of [w.home, w.studio]) {
+    for (const name of runtimeFiles) assert.equal(read(path.join(home, '.herdr', 'octopus', name)), repoText(`runtime/${name}`), name);
+  }
+  for (const role of roleIds) {
+    assert.ok(read(path.join(w.templates, `octopus-${role}.md`)).includes(`\ncommand: ${quote(`${w.bin}/omp`)} --no-extensions `), role);
+    assert.ok(read(path.join(w.studioTemplates, `octopus-${role}.md`))
+      .includes(`\ncommand: "/usr/bin/env" ${quote(`PATH=${local.hosts[1].path}`)} ${quote(`${w.studioBin}/omp`)} --no-extensions `), role);
+  }
+  for (const mod of ['octopus', 'octopus-fleet', 'octopus-overview']) {
+    assert.equal(read(path.join(w.app, 'mods', mod, 'agents.js')), repoText('runtime/agents/meta.mjs'), mod);
+    assert.match(read(path.join(w.app, 'mods', mod, 'hosts.js')), /^\/\/ Generated by install\.mjs/, mod);
+  }
+  assert.equal(read(path.join(w.app, 'mods', 'octopus', 'roles.js')), repoText('runtime/roles.mjs'));
+  assert.equal(fs.existsSync(path.join(w.studio, '.config', 'herdr-app')), false);
+});
+
+// What the installer from before agents (ab2e7b1) left behind, listed in its manifest.
+const beforeAgents = {
+  runtime: ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs'],
+  mods: {
+    octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js', 'profile-editor.js',
+      'profiles.js', 'role-editor.js', 'roster.js', 'stages.js', 'sync.js', 'hosts.js'],
+    'octopus-fleet': ['mod.json', 'main.js', 'hosts.js'],
+    'octopus-overview': ['mod.json', 'main.js', 'graph.js', 'spinner.svg', 'ui.js', 'roster.js', 'stages.js', 'hosts.js'],
+  },
+};
+
+test('end to end: an install from before agents upgrades without refusals, with backups and the same OMP templates', { skip: process.platform === 'win32' }, () => {
+  const w = world();
+  assert.ok(inside(w, w.env.HOME), w.env.HOME);
+  const stale = name => `// ${name} from before agents\n`;
+  const ompHost = (title, on, home, bin, templates, root, launchPath) => ({ title, on, home, omp: `${bin}/omp`, hc: `${bin}/hc`,
+    node: on ? `${bin}/node` : process.execPath, templates, root, path: launchPath, model: 'lab/fast', effort: 'high', platform: process.platform });
+  const localHost = ompHost('Local', null, w.home, w.bin, w.templates, `${w.home}/Projects`, '');
+  const studioHost = ompHost('studio', 'studio', w.studio, w.studioBin, w.studioTemplates, w.studio, '/usr/bin:/bin');
+  const hostsJSON = hosts => `${JSON.stringify({ hosts, projects: [] }, null, 2)}\n`;
+  // key → [destination, old text], per machine.
+  const machine = (home, hosts, templates, templateText) => {
+    const dir = path.join(home, '.herdr', 'octopus');
+    const files = { 'runtime/hosts.json': [path.join(dir, 'hosts.json'), hostsJSON(hosts)] };
+    for (const name of beforeAgents.runtime) files[`runtime/${name}`] = [path.join(dir, name), stale(name)];
+    for (const role of fixtureRoles) files[`templates/octopus-${role}.md`] = [path.join(templates, `octopus-${role}.md`), templateText(role)];
+    return files;
+  };
+  const ompCommand = `${quote(`${w.bin}/omp`)} --no-extensions -e ${quote(`${w.home}/.herdr/octopus/bridge.ts`)} --model "lab/fast" --thinking "high"`;
+  const old = {
+    Local: machine(w.home, [localHost, studioHost], w.templates, role => fixture(role).replace('omp --no-extensions -e "{{BRIDGE}}"', () => ompCommand)),
+    studio: machine(w.studio, [{ ...studioHost, on: null }], w.studioTemplates, stale),
+  };
+  for (const [mod, names] of Object.entries(beforeAgents.mods)) {
+    for (const name of names) old.Local[`mods/${mod}/${name}`] = [path.join(w.app, 'mods', mod, name), stale(name)];
+  }
+  for (const [title, home] of [['Local', w.home], ['studio', w.studio]]) {
+    const dir = path.join(home, '.herdr', 'octopus');
+    for (const sub of ['opinion', 'reports']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+    for (const [dest, text] of Object.values(old[title])) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, text);
+    }
+    const files = Object.values(old[title]).map(([dest]) => dest).sort();
+    fs.writeFileSync(path.join(dir, '.install-manifest.json'), `${JSON.stringify({ plugin: 'herdr-octopus', version: 1, files }, null, 2)}\n`);
+  }
+
+  const result = w.run(['--root', '~/Projects', '--remote', 'studio']);
+  assert.equal(result.stderr, '');
+  assert.equal(result.status, 0);
+  const backups = Object.fromEntries([...result.stdout.matchAll(/^(\S+): replaced files backed up in (.+)$/gm)].map(([, title, dir]) => [title, dir]));
+  assert.deepEqual(Object.keys(backups).sort(), ['Local', 'studio']);
+  for (const [title, files] of Object.entries(old)) {
+    assert.ok(inside(w, backups[title]), backups[title]);
+    for (const [key, [dest, text]] of Object.entries(files)) {
+      const backup = path.join(backups[title], key);
+      if (read(dest) === text) assert.equal(fs.existsSync(backup), false, `${title} ${key}`);
+      else assert.equal(read(backup), text, `${title} ${key}`);
+    }
+    assert.equal(read(path.join(backups[title], 'runtime', 'bridge.ts')), stale('bridge.ts'));
+  }
+  // OMP stays the default agent, so this computer's templates are byte for byte the same.
+  for (const role of fixtureRoles) assert.equal(read(path.join(w.templates, `octopus-${role}.md`)), old.Local[`templates/octopus-${role}.md`][1], role);
+  const hosts = JSON.parse(read(path.join(w.home, '.herdr', 'octopus', 'hosts.json'))).hosts;
+  assert.deepEqual(hosts.map(h => [h.agent, Object.keys(h.agents), h.omp]), [['omp', ['omp', 'claude'], `${w.bin}/omp`], ['omp', ['omp', 'claude'], `${w.studioBin}/omp`]]);
+  for (const mod of ['octopus', 'octopus-fleet', 'octopus-overview']) assert.equal(read(path.join(w.app, 'mods', mod, 'agents.js')), repoText('runtime/agents/meta.mjs'));
+});
+
+test('end to end: a remote whose version check fails leaves both machines untouched', { skip: process.platform === 'win32' }, () => {
+  const w = world();
+  assert.ok(inside(w, w.env.HOME), w.env.HOME);
+  fs.writeFileSync(path.join(w.studio, '.fake-omp-version'), '18.2.0\n');
+  const before = [snapshot(w.home), snapshot(w.studio)];
+  const result = w.run(['--remote', 'studio']);
+  assert.equal(result.stderr,
+    `Octopus install: studio: OMP 18.2.0 at ${w.studioBin}/omp is older than 19.0.0. Update OMP, or pass --remote studio --agent claude to make Claude Code the default agent.\n`);
+  assert.equal(result.status, 1);
+  assert.deepEqual([snapshot(w.home), snapshot(w.studio)], before);
+});
+
+test('end to end: a file collision on a remote leaves both machines untouched', { skip: process.platform === 'win32' }, () => {
+  const w = world();
+  assert.ok(inside(w, w.env.HOME), w.env.HOME);
+  const other = path.join(w.studio, '.herdr', 'octopus', 'agent.mjs');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, '// Another program\n');
+  const before = [snapshot(w.home), snapshot(w.studio)];
+  const result = w.run(['--remote', 'studio']);
+  assert.equal(result.stderr, `Octopus install: studio: Checking installation destinations: Refusing to overwrite an unrelated file: ${other}\n`);
+  assert.equal(result.status, 1);
+  assert.deepEqual([snapshot(w.home), snapshot(w.studio)], before);
+});

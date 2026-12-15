@@ -293,8 +293,11 @@ export default class Workshop extends View {
         const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
         const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,
           {project:defaults[s.host],type:s.type,parallel:group.length>1,job:job.id,session:job.id});
-        return { argv: launchArgs(job, flow, handoff, command), agent: command.agent };
+        return { argv: launchArgs(job, flow, handoff, command), agent: command.agent, notes: command.notes || [] };
       }));
+      // A stricter setting than the profile asked for, such as MCP off. Kept on the job for the run monitor.
+      jobs.forEach((job, i) => { if (launches[i].notes.length) job.note = launches[i].notes.join(' '); });
+      const notes = jobs.filter(j => j.note).map(j => `${hosts[j.step.host].title} · ${roleName(j.step)}: ${j.note}`);
       const next = { ...flow, defaults, rounds: [...flow.rounds, jobs] };
       this.saveRun(next); this.showRun(next);
       this.message = 'Opening terminals. You can also track them in Fleet.';
@@ -308,7 +311,7 @@ export default class Workshop extends View {
         } catch (e) { job.error = String(e).slice(0, 250); }
         this.saveRun(next);
       }));
-      this.message = jobs.some(j => j.error) ? 'A step failed to start. Check the terminal before retrying.' : 'Agents started. Wait for them to finish before collecting reports.';
+      this.message = [jobs.some(j => j.error) ? 'A step failed to start. Check the terminal before retrying.' : 'Agents started. Wait for them to finish before collecting reports.', ...notes].join(' ');
     });
   }
   collect(cx, jobs) {
@@ -469,6 +472,7 @@ export default class Workshop extends View {
         return row().flex_shrink_0().p(6).rounded(6).bg(t.surface).child(text(`${k+1}  /  ${h.title}  ·  ${roleName(j.step)}`, t.foreground))
           .when(Boolean(flow.defaults),el=>el.child(text(choiceTitle(selection(h,j.step.profile,flow.defaults[j.step.host]),true),t.accent,11)))
           .child(slot(text(j.error || j.step.note, j.error ? t.blocked : t.muted, 11.5).tooltip(j.error || j.step.note)))
+          .when(Boolean(j.note), el => el.child(div().max_w(230).child(text(j.note, t.accent, 11).tooltip(j.note))))
           .child(text(status[state] || (term ? 'Starting' : j.address || 'Waiting'), t[state] || t.muted))
           .when(Boolean(term), e => e.child(button('view'+j.id,'Open', () => {
             closeOverlay(props().overlay);

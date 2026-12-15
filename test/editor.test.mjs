@@ -348,3 +348,26 @@ test('a Fleet card keeps its projects, Git status and buttons when the agent che
   assert.ok(screen.handlers.has('launch-omp-0'));
   for (const id of ['sh0','team0']) assert.ok(screen.tips.get(id),id);
 });
+
+test('a launch note is in the message after a stage starts and stays on its job in the run monitor', async () => {
+  hosts[0].mcp = true;
+  try {
+    world.shared = new Map([['octopus.models',{[profiles.projectKey(0,dir)]:claudeDefault}]]);
+    let terminal = 0;
+    world.exec = runtime((bin, argv) => {
+      if (bin === 'hc' && argv[0] === 'run') return reply({address:'t'+(++terminal),state:'live'});
+      throw new Error(`Not run in tests: ${bin} ${argv.join(' ')}`);
+    });
+    const workshop = new Workshop(); workshop.init({},cx); await settle();
+    workshop.load({name:'Parallel check',host:0,steps:[step(0,'plan','Plan it.'),step(0,'reviewer','Review it.',true)]});
+    workshop.dirs[0].set_value(dir); workshop.task.set_value('Check the change.');
+    await click(workshop,'run');
+    const note = 'MCP is off for this parallel step: Claude Code cannot limit your MCP servers to read-only tools.';
+    assert.equal(workshop.message,`Agents started. Wait for them to finish before collecting reports. Local · Planner: ${note} Local · Reviewer: ${note}`);
+    const [run] = world.shared.get('octopus.history');
+    assert.deepEqual(run.rounds[0].map(job => [job.address,job.note]),[['t1',note],['t2',note]]);
+    workshop.load({name:'Other',steps:[step(0,'plan')]});
+    workshop.showRun(world.shared.get('octopus.history')[0]);
+    assert.equal(render(workshop).texts.filter(text => text === note).length,4);
+  } finally { hosts[0].mcp = false; world.shared = new Map(); }
+});

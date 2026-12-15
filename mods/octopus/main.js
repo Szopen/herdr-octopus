@@ -372,7 +372,7 @@ export default class Workshop extends View {
       const p=profiles[m.role], choice=selection(hosts[this.host],p,project);
       const lead=managed && m.role==='manager';
       return v_flex().id('member-'+m.key).flex_1().min_w(0).gap(3).rounded(8).px(10).py(6).cursor_pointer()
-        .bg(lead?t.selected:t.surface).hover(s=>s.bg(t.hover)).tooltip(`${m.brief}\n${choice.model} · ${p?.model?'Model override':'Project model'}\nEdit profile`)
+        .bg(lead?t.selected:t.surface).hover(s=>s.bg(t.hover)).tooltip(`${m.brief}\n${agentTitle(choice.agent)} · ${choice.model} · ${p?.model?'Chosen in this profile':'Project default'}\nEdit profile`)
         .on_click((_,cx)=>{this.editProfile(cx,m,true);cx.notify();})
         .child(row().child(slot(text(m.title,lead?t.accent:t.foreground,13).font_semibold()))
           .when(Boolean(p?.mcp ?? hosts[this.host].mcp),el=>el.child(text('MCP',t.accent,11)))
@@ -446,7 +446,7 @@ export default class Workshop extends View {
           .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
           .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
           .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
-          .child(button('agent'+i,choiceTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${choice.model} · Edit this step’s model, instructions, skills and tools`).w(150).overflow_hidden().text_color(s.profile?.model?t.accent:t.foreground))
+          .child(button('agent'+i,choiceTitle(choice,true),cx=>this.editProfile(cx,s,false),false,`${agentTitle(choice.agent)} · ${choice.model} · Edit this step’s agent, model, instructions, skills and tools`).w(150).overflow_hidden().text_color(s.profile?.model?t.accent:t.foreground))
           .child(slot(field(s.note))).child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
           .child(button('rm'+i,'×', () => { if (this.lines.length > 1) this.lines.splice(i,1)[0].note.release(); },false,'Remove step'));
       })))

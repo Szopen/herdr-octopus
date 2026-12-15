@@ -163,6 +163,21 @@ test('a profile is checked against the agent that runs it', async () => {
   assert.deepEqual(calls,[['/usr/bin/env',['PATH=/usr/bin:/bin','node',dir+'/.herdr/octopus/agent.mjs','skills'],{on:'build',cwd:dir,timeout:20000}]]);
 });
 
+test('a profile is validated against the agent its launch resolves, not the one it names', async () => {
+  // Without a model, a profile inherits the project's agent together with its model.
+  const claude = {agent:'claude',model:'sonnet',effort:''}, omp = {agent:'omp',model:'local/chat',effort:''};
+  const p = {...customProfile(author),agent:'omp',model:'',tools:['read','ast_edit']};
+  assert.equal(selection(hosts[0],p,claude).agent,'claude');
+  assert.throws(()=>validateProfile(p,author.id,false,'claude'),/Claude Code has no ast_edit tool\./);
+  assert.throws(()=>validate([{...step(0,author.id),type:author,profile:p}],false,[claude]),/Claude Code has no ast_edit tool\./);
+  assert.throws(()=>buildSpec(hosts[0],dir,author.id,p,{type:author,project:claude,session:id}),/Claude Code has no ast_edit tool\./);
+  // The other way round: a Claude Code profile without a model runs on OMP, which can load only selected skills.
+  const q = {...customProfile(author),agent:'claude',model:'',mode:'pick',skills:['./.claude/skills/demo']};
+  validateProfile(q,author.id,false,'omp');
+  validate([{...step(0,author.id),type:author,profile:q}],false,[omp]);
+  assert.equal(buildSpec(hosts[0],dir,author.id,q,{type:author,project:omp,session:id}).agent,'omp');
+});
+
 test('manager sees only active peers and initial tasks require approval before starting any agent', async () => {
   const members=roster(['manager',story.id,author.id],[story,author]);
   const manager = await baseProfile(hosts[0],'manager',true,read);

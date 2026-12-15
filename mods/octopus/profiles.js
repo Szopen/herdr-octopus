@@ -26,8 +26,9 @@ export async function catalog(h, cwd, exec) {
 // chosen and the launch ignored it, so a profile without an agent field sends only a "pick" list.
 const chosenSkills = p => p.mode === 'none' || (p.agent === undefined && p.mode !== 'pick') ? [] : p.skills;
 // Never weaken a profile silently: a setting the agent cannot enforce is an error.
-export function validateProfile(p, role, team, agent = 'omp') {
-  const id = p.agent || agent, a = agentOf(id);
+// agent: the one selection() resolves for the launch. A profile's agent without a model is not it.
+export function validateProfile(p, role, team, agent = p.agent || 'omp') {
+  const id = agent, a = agentOf(id);
   if (!p.system.trim() || p.system.length > 6000 || p.first.length > 3000) throw new Error('Role instructions must be 1 to 6,000 characters. The initial message is limited to 3,000 characters.');
   if (p.model && !validModel(id,p.model)) throw new Error(a.openModels ? 'Choose a model or enter its exact ID.' : 'Choose a provider and model from the list.');
   if (!['write','always-ask'].includes(p.approval)) throw new Error('Invalid approval setting.');

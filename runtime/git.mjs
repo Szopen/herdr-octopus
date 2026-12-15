@@ -15,8 +15,9 @@ export const views = {
 // A repository's own configuration can name programs for Git to run. A read-only
 // agent may call octopus_git without approval, so none of them may run here.
 // diff.submodule=short: a full submodule diff runs Git in the submodule, with its programs.
+// protocol.allow=never: no transport starts, even on a Git too old for GIT_NO_LAZY_FETCH.
 const guard = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit',
-  '-c', 'diff.submodule=short'];
+  '-c', 'diff.submodule=short', '-c', 'protocol.allow=never'];
 const filters = '^filter\\..+\\.(clean|smudge|process|required)$';
 
 // Only absolute PATH entries: a relative one is resolved in the project, which may hold its own git.
@@ -92,9 +93,13 @@ export async function runGit(args, cwd) {
     if (error.code === 1) return '';
     throw failure(error);
   });
+  // Checks that hold on any Git version: Git before 2.38 ignores safe.bareRepository.
+  const [bare, inTree, gitDir, cdup = ''] = (await run(['rev-parse', '--is-bare-repository', '--is-inside-work-tree', '--git-dir', '--show-cdup'])).split('\n');
+  if (bare !== 'false') throw new Error('This folder is in a bare Git repository, which has no work tree. Octopus reads Git only in a work tree.');
   // core.worktree can point anywhere. Read only a work tree that holds this folder.
-  const [top, gitDir] = (await run(['rev-parse', '--show-toplevel', '--git-dir'])).split('\n');
-  if (!top || !inside(fs.realpathSync.native(top), folder)) {
+  // Outside its work tree, Git prints the work tree itself for --show-cdup.
+  const top = inTree === 'true' ? path.resolve(folder, cdup) : cdup;
+  if (inTree !== 'true' || !inside(fs.realpathSync.native(top), folder)) {
     throw new Error(`Git reports a work tree that does not contain this folder (${top || 'none'}). Octopus reads Git only inside it.`);
   }
   const data = path.resolve(folder, gitDir);

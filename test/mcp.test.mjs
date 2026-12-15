@@ -6,7 +6,7 @@ import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSy
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { clip, gitEnv, runGit, views } from '../runtime/git.mjs';
+import { clip, findGit, gitEnv, runGit, views } from '../runtime/git.mjs';
 import { createServer } from '../runtime/mcp.mjs';
 
 const teamId = '123456789abcdef12345';
@@ -236,8 +236,9 @@ test('octopus_git runs no hook, not even post-index-change through core.hooksPat
   assert.deepEqual(readdirSync(marks), []);
 });
 
-test('octopus_git never fetches missing objects, so remote.*.uploadpack cannot run', async () => {
-  const marks = fresh('marks'), source = repo();
+// A blobless clone whose missing objects a lazy fetch would get through a program it names.
+function lazyClone(marks) {
+  const source = repo();
   writeFileSync(join(source, 'b.txt'), 'two\n');
   git(source, 'add', 'b.txt');
   git(source, 'commit', '-qm', 'two');
@@ -248,12 +249,18 @@ test('octopus_git never fetches missing objects, so remote.*.uploadpack cannot r
   git(lazy, 'read-tree', 'HEAD');
   git(lazy, 'config', 'remote.origin.uploadpack', `sh -c '${touch(marks, 'lazy')}; exec git-upload-pack "$@"' x`);
   writeFileSync(join(lazy, 'a.txt'), 'x\n');
-  await everyView(lazy);
+  return lazy;
+}
+
+test('octopus_git never fetches missing objects, so remote.*.uploadpack cannot run', async () => {
+  const marks = fresh('marks');
+  await everyView(lazyClone(marks));
   assert.deepEqual(readdirSync(marks), []);
 });
 
-test('octopus_git refuses a bare-repository layout in an ordinary folder', async () => {
-  const marks = fresh('marks'), bare = fresh('plain');
+// A folder laid out as a bare repository, whose configuration names programs.
+function bareLayout(marks) {
+  const bare = fresh('plain');
   git(bare, 'init', '-q', '--bare', '.');
   writeFileSync(join(bare, 'a.txt'), 'hello\n');
   execFileSync('git', ['--git-dir', bare, '--work-tree', bare, 'add', 'a.txt'], { env: setupEnv });
@@ -264,8 +271,56 @@ test('octopus_git refuses a bare-repository layout in an ordinary folder', async
   writeFileSync(join(bare, 'info/attributes'), '* filter=x\n');
   writeFileSync(join(bare, 'hooks/post-index-change'), `#!/bin/sh\n${touch(marks, 'hook')}\n`, { mode: 0o755 });
   appendFileSync(join(bare, 'a.txt'), 'changed\n');
-  for (const result of Object.values(await everyView(bare))) assert.match(result, /^Error: fatal: cannot use bare repository/);
+  return bare;
+}
+
+test('octopus_git refuses a bare-repository layout in an ordinary folder', async () => {
+  const marks = fresh('marks');
+  for (const result of Object.values(await everyView(bareLayout(marks)))) assert.match(result, /^Error: fatal: cannot use bare repository/);
   assert.deepEqual(readdirSync(marks), []);
+});
+
+// Stands in for Git before 2.38, which ignores safe.bareRepository and GIT_NO_LAZY_FETCH.
+async function onOlderGit(run) {
+  const bin = fresh('older-git'), saved = process.env.PATH;
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+unset GIT_NO_LAZY_FETCH
+for arg do
+  shift
+  [ "$arg" = safe.bareRepository=explicit ] && arg=safe.bareRepository=all
+  set -- "$@" "$arg"
+done
+exec '${findGit()}' "$@"
+`, { mode: 0o755 });
+  process.env.PATH = [bin, saved].join(delimiter);
+  try {
+    return await run();
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
+test('on a Git that ignores GIT_NO_LAZY_FETCH and safe.bareRepository, octopus_git still fetches and runs nothing', async () => {
+  const marks = fresh('marks'), lazy = lazyClone(marks), bare = bareLayout(marks);
+  await onOlderGit(async () => {
+    await everyView(lazy);
+    await everyView(bare);
+  });
+  assert.deepEqual(readdirSync(marks), []);
+});
+
+test('octopus_git refuses a bare repository and a Git folder on any Git version', async () => {
+  const bare = 'This folder is in a bare Git repository, which has no work tree. Octopus reads Git only in a work tree.';
+  // Git 2.38 and later allow a bare repository named .git, as older ones allow any.
+  const project = fresh('project');
+  git(project, 'init', '-q', '--bare', '.git');
+  for (const result of Object.values(await everyView(project))) assert.equal(result, `Error: ${bare}`);
+  const layout = fresh('plain');
+  git(layout, 'init', '-q', '--bare', '.');
+  for (const result of Object.values(await onOlderGit(() => everyView(layout)))) assert.equal(result, `Error: ${bare}`);
+  // Inside the Git folder of an ordinary repository there is no work tree.
+  const outside = 'Git reports a work tree that does not contain this folder (none). Octopus reads Git only inside it.';
+  for (const result of Object.values(await everyView(join(repo(), '.git')))) assert.equal(result, `Error: ${outside}`);
 });
 
 test('octopus_git refuses a work tree that does not contain the project folder', async () => {
@@ -487,10 +542,11 @@ else if (command === 'wait') {
 `);
   // A slow git for the tests that need one; it is used only when its folder is on PATH.
   mkdirSync(join(dir, 'slow-bin'));
-  writeFileSync(join(dir, 'slow-git.mjs'), `import { existsSync, realpathSync } from 'node:fs';
+  writeFileSync(join(dir, 'slow-git.mjs'), `import { existsSync } from 'node:fs';
 ${hold(files.releaseGit)}
 const args = process.argv.slice(2);
-if (args.includes('rev-parse')) process.stdout.write(realpathSync(process.cwd()) + '\\n');
+// Not bare, inside the work tree, at its top.
+if (args.includes('rev-parse')) process.stdout.write('false\\ntrue\\n.git\\n\\n');
 else if (args.includes('config')) process.exit(1);
 else process.stdout.write(' M slow.txt\\n');
 `);

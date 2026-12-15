@@ -64,6 +64,7 @@ Every role runs on the agent you choose for it. The default comes from the machi
 | Skills | Discovery, selected only, or off | Discovery plus selected, or off |
 
 - **Mixing agents.** A team or a flow can use both. The manager’s `team` tool works on either agent and can address teammates on either.
+- **Switching a role’s agent.** Tools the new agent does not have are left out and named on the Tools page. An approval or skill setting it does not have must be chosen again before you can save; nothing is replaced for you.
 - **Approval on every tool.** On Claude Code this cannot be combined with your own MCP servers, because their tools could run without a prompt. Switch MCP access off for that role, or use approval for writes.
 - **Reports.** If Claude Code ends a turn while background work is still running, the stage report is held back. Collect again when it has finished.
 - **Claude Code model IDs** cannot be checked before launch. A wrong ID shows as an error in that agent’s terminal.
@@ -105,7 +106,7 @@ Click **Overview** in the editor, run monitor or Fleet, or press **Ctrl+Shift+H*
 - **Click a member card** to set its agent, instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
 - **Click a step’s role** to replace it or create a type. Check the step instructions: changing roles preserves the instructions and resets its profile. Click the model beside the role to customize only that step. Team profiles do not leak into flows.
 - **Agent and model priority:** agent override → project default → machine default. The agent and its model are chosen together. The picker queries the selected machine’s catalog for that agent. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
-- **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in that agent on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. In parallel flow stages OMP exposes only MCP tools declared read-only. Claude Code cannot filter them, so its parallel steps run without your MCP servers. The agent’s approvals and server permissions still apply.
+- **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in that agent on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. In parallel flow stages OMP exposes only MCP tools declared read-only. Claude Code cannot filter them, so its parallel steps run without your MCP servers; the message line and the run monitor say so when that happens. The agent’s approvals and server permissions still apply.
 
 ## Distributed flows
 
@@ -132,7 +133,7 @@ node install.mjs --keys --root "~/Projects" --project "Game=~/Projects/game" \
 
 If the hosts use different agents or providers, put `--agent` and `--model` in each host’s option group. Quoted `~/` paths are expanded on the target machine. `--project` adds a favorite; it neither clones nor copies a repository.
 
-**Fleet** shows connectivity, installed agents and their versions, free RAM, running agents and the selected checkout’s Git status. Pick the project under `studio` and click **Team** to run a whole team there while you work locally. You can also open a shell or start a single session of any installed agent with a specific model. Check the branch and revision on each host before sharing work.
+**Fleet** shows connectivity, installed agents and their versions, free RAM, running agents and the selected checkout’s Git status. Pick the project under `studio` and click **Team** to run a whole team there while you work locally. You can also open a shell or start a single session of any installed agent with a specific model. An agent below its minimum version is listed with its launch button disabled. Check the branch and revision on each host before sharing work.
 
 ### Project sync
 

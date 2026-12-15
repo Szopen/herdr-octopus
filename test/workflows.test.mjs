@@ -565,6 +565,19 @@ test('a step is checked against the agent it will run once the project default i
   assert.deepEqual(await preflight([{...steps[0],profile:{...profile,tools:['read']}}],paths,exec,claude),['Local · claude-fable-5-2']);
 });
 
+test('preflight checks the default profile of a step without one against the agent that runs it', async () => {
+  const claude = [{agent:'claude',model:'sonnet',effort:''}], { tools } = agents.claude;
+  try {
+    // Stands in for an agent that lacks a tool a built-in role's default needs.
+    agents.claude.tools = tools.filter(t => t !== 'todo');
+    await assert.rejects(preflight([step(0,'manager')],paths,exec,claude),/Claude Code has no todo tool\./);
+    // A team manager's default has the team tool; a flow step's does not.
+    agents.claude.tools = tools.filter(t => t !== 'team');
+    assert.deepEqual(await preflight([step(0,'manager')],paths,exec,claude),['Local · Sonnet']);
+    await assert.rejects(preflight([step(0,'manager')],paths,exec,claude,true),/Claude Code has no team tool\./);
+  } finally { agents.claude.tools = tools; }
+});
+
 test('runs and profiles saved before agents existed keep their OMP models when the machine default is Claude Code', async () => {
   const before = {...hosts[0]};
   try {

@@ -1,6 +1,6 @@
 import { hosts } from './hosts.js';
 import { agentOf, compareVersions } from './agents.js';
-import { canEdit, validateProfile } from './profiles.js';
+import { baseProfile, canEdit, validateProfile } from './profiles.js';
 import { bare, listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
 import { stages } from './stages.js';
@@ -76,9 +76,12 @@ export async function preflight(steps, paths, exec, defaults = [], team = false)
   validate(steps,team,defaults);
   const unique = new Map();
   for (const s of steps) {
-    const cwd = folder(s, paths), key = s.host + ':' + cwd;
-    if (!unique.has(key)) unique.set(key, { h: hosts[s.host], cwd, choices: [] });
-    unique.get(key).choices.push(selection(hosts[s.host],s.profile,defaults[s.host]));
+    const h = hosts[s.host], cwd = folder(s, paths), key = s.host + ':' + cwd;
+    // Check the profile the launch will use, a role's default included, against the agent that runs it.
+    const profile = s.profile || await baseProfile(h,s.role,team,null,s.type), choice = selection(h,profile,defaults[s.host]);
+    validateProfile(profile,s.role,team,choice.agent,h);
+    if (!unique.has(key)) unique.set(key, { h, cwd, choices: [] });
+    unique.get(key).choices.push(choice);
   }
   return Promise.all([...unique.values()].map(async ({ h, cwd, choices }) => {
     try {

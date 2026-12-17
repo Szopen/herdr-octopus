@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { main, writeSession } from '../runtime/agent.mjs';
 import { adapters } from '../runtime/agents/index.mjs';
@@ -72,14 +72,90 @@ test('skills finds nested skills once, follows links and keeps the old depth lim
   await skill(join(env.home, '.omp/agent/skills/a/b/c/four'));
   await skill(join(env.home, '.omp/agent/skills/a/b/c/d/five'));
   await skill(join(env.home, '.codex/skills/.hidden'));
-  await symlink(join(env.cwd, '.agents/skills/gamma'), join(env.home, '.claude/skills/gamma-link'));
-  const entry = (folder, id) => ({ id, name: folder.split('/').at(-1), file: join(folder, 'SKILL.md'), dir: folder });
+  await symlink(join(env.cwd, '.agents/skills/gamma'), join(env.home, '.claude/skills/gamma-link'), 'junction');
+  const entry = (folder, id) => ({ id, name: basename(folder), file: join(folder, 'SKILL.md'), dir: folder });
   assert.deepEqual(await main(['skills', env.cwd], env), [
     entry(join(env.home, '.claude/skills/alpha'), '~/.claude/skills/alpha'),
     entry(join(env.home, '.agents/skills/team/beta'), '~/.agents/skills/team/beta'),
     entry(join(env.home, '.omp/agent/skills/a/b/c/four'), '~/.omp/agent/skills/a/b/c/four'),
     entry(join(env.cwd, '.agents/skills/gamma'), './.agents/skills/gamma'),
   ]);
+});
+
+test('Skill Hub browsing is opt-in, includes disabled skills, and deduplicates installed copies', async () => {
+  const env = await setup();
+  const hub = join(env.home, '.skills-manager', 'skills');
+  const review = join(hub, 'review'), godot = join(hub, 'game-dev', 'godot-input'), animation = join(hub, 'godot-animation');
+  for (const folder of [review, godot, animation, join(env.cwd, '.agents/skills/project')]) await skill(folder);
+  const installed = join(env.home, '.claude/skills/review');
+  await mkdir(dirname(installed), { recursive: true });
+  await symlink(review, installed, 'junction');
+
+  const project = './.agents/skills/project', homeReview = '~/.claude/skills/review';
+  const hubReview = '~/.skills-manager/skills/review', hubGodot = '~/.skills-manager/skills/game-dev/godot-input';
+  const scan = (...flags) => main(['skills', ...flags, env.cwd], env);
+  const ids = list => list.map(s => s.id);
+  assert.deepEqual(ids(await scan()), [project, homeReview]);
+  assert.deepEqual(ids(await scan('--hub')), ['~/.skills-manager/skills/godot-animation', hubGodot, project, homeReview]);
+
+  // An assigned Hub skill is checked without surfacing the rest of the Hub. The same
+  // assignment still resolves when an installed link becomes the catalog's visible ID.
+  const picked = await scan('--assigned', JSON.stringify([hubReview, hubGodot]));
+  assert.deepEqual(ids(picked), [hubGodot, project, homeReview]);
+  assert.deepEqual(picked.find(s => s.id === homeReview).aliases, [hubReview]);
+  assert.deepEqual((await prepare(env, { skills: { mode: 'pick', ids: [hubReview, hubGodot] } })).argv
+    .filter((_, i, all) => all[i - 1] === '--skill'), [await realpath(join(review, 'SKILL.md')), await realpath(join(godot, 'SKILL.md'))]);
+  await assert.rejects(prepare(env, { skills: { mode: 'pick', ids: [homeReview, hubReview] } }), {
+    message: `Skill ${hubReview} is already selected through another path.`,
+  });
+
+  const claude = { agent: 'claude', model: 'fable', skills: { mode: 'auto', ids: [hubGodot] } };
+  const session = join(env.base, 'sessions', 'job12345'), skillsDir = join(session, 'skills');
+  const { argv } = await prepare(env, claude);
+  assert.deepEqual(argv.slice(-2), ['--add-dir', `${session}/skills`]);
+  assert.equal(await realpath(join(skillsDir, '.claude', 'skills', 'godot-input', 'SKILL.md')), await realpath(join(godot, 'SKILL.md')));
+  await assert.rejects(access(join(skillsDir, '.claude', 'skills', 'godot-animation')));
+  await assert.rejects(access(join(env.home, '.claude/skills/godot-input')));
+  await rm(godot, { recursive: true });
+  await assert.rejects(prepare(env, claude), { message: `Skill not found: ${hubGodot}. Choose it again in the agent’s profile.` });
+});
+
+test('Skill Hub selection rejects traversal, escaping links, and non-files without touching the session', async () => {
+  const env = await setup();
+  const hub = join(env.home, '.skills-manager', 'skills');
+  const outside = join(env.home, '.skills-manager', 'outside');
+  await skill(outside);
+  await skill(join(hub, 'legit'));
+  await symlink(outside, join(hub, 'escape'), 'junction');
+  await mkdir(join(hub, 'not-a-file', 'SKILL.md'), { recursive: true });
+  if (process.platform !== 'win32') {
+    await mkdir(join(hub, 'redirected'));
+    await symlink(join(outside, 'SKILL.md'), join(hub, 'redirected', 'SKILL.md'));
+  }
+  const prefix = '~/.skills-manager/skills/';
+  assert.deepEqual((await main(['skills', '--hub', env.cwd], env)).map(s => s.id), [prefix + 'legit']);
+  const invalid = ['../outside', 'escape', 'not-a-file', 'redirected', 'legit\\..\\escape'];
+  for (const name of invalid) {
+    const id = prefix + name;
+    await assert.rejects(prepare(env, { agent: 'claude', model: 'opus', skills: { mode: 'auto', ids: [id] } }), {
+      message: `Skill not found: ${id}. Choose it again in the agent’s profile.`,
+    });
+  }
+  await assert.rejects(access(join(env.base, 'sessions', 'job12345')));
+});
+
+test('isolated opinion sessions cannot enable skill discovery or add explicit Hub skills', async () => {
+  const env = await setup();
+  await skill(join(env.home, '.skills-manager/skills/godot-input'));
+  const opinion = { role: 'opinion', context: false };
+  for (const skills of [{ mode: 'auto', ids: [] }, { mode: 'pick', ids: ['~/.skills-manager/skills/godot-input'] }]) {
+    await assert.rejects(prepare(env, { ...opinion, skills }), { message: 'Invalid launch request: skills.' });
+  }
+  const skills = { mode: 'none', ids: [] };
+  await assert.rejects(prepare(env, { ...opinion, context: true, skills }), { message: 'Invalid launch request: context.' });
+  const { argv } = await prepare(env, { ...opinion, tools: ['ask'], skills });
+  assert.ok(argv.includes('--no-skills'));
+  assert.ok(!argv.includes('--skill'));
 });
 
 test('prepare returns the OMP command without session files, with PATH only when configured', async () => {
@@ -418,13 +494,20 @@ test('project skills reached through a link are listed and load on OMP; Claude C
   // The project's skills folder is a link to a shared checkout, one skill links to a home skill
   // and one SKILL.md to a file elsewhere.
   await mkdir(join(env.cwd, '.agents'));
-  await symlink(shared, join(env.cwd, '.agents/skills'));
-  await symlink(foo, join(env.cwd, '.claude/skills/foo'));
-  await mkdir(join(env.cwd, '.omp/skills/sneaky'), { recursive: true });
-  await symlink(join(shared, 'beta/SKILL.md'), join(env.cwd, '.omp/skills/sneaky/SKILL.md'));
+  await symlink(shared, join(env.cwd, '.agents/skills'), 'junction');
+  await symlink(foo, join(env.cwd, '.claude/skills/foo'), 'junction');
+  const sneaky = join(env.cwd, '.omp/skills/sneaky');
+  if (process.platform === 'win32') {
+    // Windows can create directory junctions without elevated privileges.
+    await mkdir(dirname(sneaky), { recursive: true });
+    await symlink(join(shared, 'beta'), sneaky, 'junction');
+  } else {
+    await mkdir(sneaky, { recursive: true });
+    await symlink(join(shared, 'beta/SKILL.md'), join(sneaky, 'SKILL.md'));
+  }
   // The skills tool creates links like this one in the home folder.
   await mkdir(join(env.home, '.claude/skills'), { recursive: true });
-  await symlink(join(shared, 'beta'), join(env.home, '.claude/skills/beta'));
+  await symlink(join(shared, 'beta'), join(env.home, '.claude/skills/beta'), 'junction');
   // As before adapters, a project link comes first and hides the home skill it leads to.
   const found = await main(['skills', env.cwd], env), ids = found.map(skill => skill.id);
   assert.deepEqual(ids, ['./.claude/skills/foo', './.claude/skills/inside', './.agents/skills/lint', './.omp/skills/sneaky']);

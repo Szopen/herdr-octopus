@@ -107,3 +107,63 @@ test('a planned step names the agent selection() will launch, also for data save
     assert.equal(node.agent,title);
   }
 });
+
+test('profile and skills shortcuts identify the exact step across parallel stages and loop cycles', () => {
+  const parallel = {host:0,role:'reviewer',note:'Check both branches',parallel:true};
+  const first = {...parallel,parallel:false};
+  const flow = {id:'review123',name:'Review',task:'Compare results.',steps:[first,parallel,parallel,{...steps[2]}],
+    rounds:[[{id:'job12345',step:first,address:'t1'}]],autoAdvance:true,loop:true,cycle:3,paused:true,issue:'Waiting for a report'};
+  const terminals = [{address:'t1',name:'oct-job12345',state:'live',status:'blocked'}];
+  const panes = [{pane:'p1',terminal:'t1'}];
+  const draft = {...flow,id:'draft',rounds:[]};
+  const graph = snapshot(hosts,[flow],terminals,[],[],draft,panes);
+  const running = graph.flows[0], nodes = running.columns.flat();
+  assert.deepEqual(nodes.map(n=>n.edit),[0,1,2,3].map(stepIndex=>({flowId:'review123',stepIndex})));
+  assert.deepEqual(graph.preview.columns.flat().map(n=>n.edit),[0,1,2,3].map(stepIndex=>({stepIndex})));
+  assert.equal(nodes[0].canFocus,true);
+  assert.equal(nodes[0].task,'Compare results.');
+  assert.equal(nodes[0].state,'blocked');
+  assert.equal(nodes[3].stage,2);
+  assert.equal(running.stage,1);
+  assert.equal(running.cycle,3);
+  assert.equal(running.autoAdvance,true);
+  assert.equal(running.loop,true);
+  assert.equal(running.paused,true);
+  assert.equal(running.issue,'Waiting for a report');
+  const updated = snapshot(hosts,[{...flow,finished:true,paused:false}],[],[],[]).flows[0];
+  assert.equal(updated.finished,true);
+  assert.equal(updated.paused,false);
+  assert.equal(updated.columns[0][0].id,nodes[0].id);
+  assert.equal(updated.columns[0][0].address,undefined);
+});
+
+test('live team edits use the host, custom role and full launch project, never a lookalike terminal', () => {
+  const role = 'rabcdef1234', path = 'D:\\Work\\Game Project';
+  const terminals = [
+    {address:'studio/t1',name:'manager-'+team,state:'live',labels:{'octopus.team':team,'octopus.role':'manager','octopus.project':path}},
+    {address:'studio/t2',name:role+'-'+team,state:'live',status:'idle',cwd:'D:\\Work\\Game Project\\Assets'},
+    {address:'studio/t3',name:role+'-'+team,state:'live',status:'working',cwd:path},
+  ];
+  const panes = [
+    {terminal:'studio/t1',tab:'studio/t'+team+'0',cwd:'D:\\Work'},
+    {terminal:'studio/t2',tab:'studio/t'+team+'1',cwd:'D:\\Work\\Game Project\\Assets'},
+  ];
+  const agents = [{address:'studio/t2',space:'studio/sp'+team,tab_name:'Narrative Designer',tab_index:2,status:'idle'}];
+  const graph = snapshot(hosts,[],terminals,agents,[],null,panes);
+  const [member] = graph.teams[0].members;
+  assert.equal(graph.teams[0].name,'Game Project');
+  assert.equal(member.name,'Narrative Designer');
+  assert.deepEqual(member.edit,{host:1,path,role});
+  assert.deepEqual(graph.teams[0].manager.edit,{host:1,path,role:'manager'});
+  assert.equal(graph.independent[0].address,'studio/t3');
+  assert.equal(graph.independent[0].edit,undefined);
+  assert.equal(graph.independent[0].canFocus,false);
+});
+
+test('a compact team member can use its native pane when launch metadata was omitted', () => {
+  const path = '/home/user/work/another project', role = 'storyteller';
+  const terminals = [{address:'t1',name:role+'-'+team,state:'live'}];
+  const panes = [{terminal:'t1',tab:'t'+team+'0',cwd:path,name:'Storyteller'}];
+  const graph = snapshot(hosts,[],terminals,[],[],null,panes);
+  assert.deepEqual(graph.teams[0].members[0].edit,{host:0,path,role});
+});

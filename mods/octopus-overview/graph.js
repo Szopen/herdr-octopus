@@ -8,25 +8,28 @@ const machine = address => address.slice(0, address.lastIndexOf('/') + 1);
 const prefix = host => host.on ? host.on + '/' : '';
 const teamName = /^([a-z][a-z0-9]{0,10})-([a-f0-9]{20})$/;
 const jobName = /^oct-([a-z0-9]{8,32})$/;
+const absolute = path => typeof path === 'string' && /^(?:\/|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(path) ? path : undefined;
 
-function liveNode(host, term, agent) {
+function liveNode(host, term, agent, pane) {
   const tab = agent?.tab_name !== String(agent?.tab_index) ? agent?.tab_name : null;
-  const name = agent?.pane_name || tab || agent?.program?.name || term.program?.name || term.name || term.address;
+  const name = agent?.pane_name || pane?.name || tab || agent?.program?.name || term.program?.name || term.name || term.address;
   const label = term.labels?.['octopus.agent'], launched = label ? agentTitle(label) : null;
   const program = agent?.program?.name || term.program?.name;
   return {
-    address:term.address, name, host:host.title, project:agent?.space_name,
+    id:'terminal:'+term.address, address:term.address, name, host:host.title, project:agent?.space_name,
+    path:absolute(pane?.cwd) || absolute(term.cwd), canFocus:Boolean(agent || pane),
     // Octopus labels its own launches; anything else is named by Herdr's program table.
     // A flow step without its label shows the planned agent before the program name (see flowBoard).
     agent:launched || program, launched, program,
     state:agent?.status || term.status || 'starting', turn:term.turn,
-    detail:agent?.title || term.title || '',
+    detail:agent?.title || pane?.title || term.title || '',
   };
 }
 
 function flowBoard(flow, hosts, jobs, offline, preview = false) {
+  let index = 0;
   const columns = stages(flow.steps).map((group,i) => group.map((step,k) => {
-    const host = hosts[step.host], job = flow.rounds[i]?.[k];
+    const stepIndex = index++, host = hosts[step.host], job = flow.rounds[i]?.[k];
     const live = job && jobs.get(prefix(host) + job.id);
     // The agent the launch will run: the same rule as Octopus, including data saved before agents existed.
     const planned = selection(host, step.profile, flow.defaults?.[step.host]).agent;
@@ -39,17 +42,22 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
     else if (offline.has(host.on)) state = 'offline';
     else state = job.address ? 'closed' : 'starting';
     // Herdr names a launched agent by its runtime (omp, Node.js), so the label and then the plan come first.
-    return { ...live, state, host:host.title, name:roleName(step), agent:live?.launched || (planned && agentTitle(planned)) || live?.program,
-      detail:job?.error || step.note || live?.detail || '' };
+    return { ...live, id:(preview ? 'draft:' : 'flow:'+flow.id+':')+stepIndex,
+      edit:preview ? {stepIndex} : {flowId:flow.id,stepIndex}, preview,
+      state, host:host.title, name:roleName(step) || step.role, agent:live?.launched || (planned && agentTitle(planned)) || live?.program,
+      stage:i+1, task:flow.task, note:step.note, error:job?.error, path:flow.paths?.[step.host] || live?.path };
   }));
-  return { id:flow.id, name:flow.name, task:flow.task, closed:flow.closed, stage:flow.rounds.length, columns, preview };
+  const {id,name,task,closed,autoAdvance=false,loop=false,cycle=1,paused=false,finished=false,issue} = flow;
+  return {id,name,task,closed,autoAdvance,loop,cycle,paused,finished,issue,stage:flow.rounds.length,columns,preview};
 }
 
 // All inputs are live Herdr snapshots. No polling, terminal screen scraping or prompt reads.
-export function snapshot(hosts, history, terminals, agents, machines, draft) {
-  const configured = new Map(hosts.map(h => [prefix(h),h]));
+export function snapshot(hosts, history, terminals, agents, machines, draft, panes = []) {
+  const configured = new Map(hosts.map((h,i) => [prefix(h),i]));
   const offline = new Set(machines.filter(m => m.layout !== 'ready').map(m=>m.name));
   const byAddress = new Map(agents.map(a => [a.address,a]));
+  const byPane = new Map();
+  for (const pane of panes) if (pane.terminal) byPane.set(pane.terminal,pane);
   const teams = new Map(), jobs = new Map(), independent = [], counts = {working:0,blocked:0,idle:0,done:0};
   const recorded = new Set();
   for (const flow of history) for (const round of flow.rounds) for (const job of round) {
@@ -57,26 +65,40 @@ export function snapshot(hosts, history, terminals, agents, machines, draft) {
   }
   for (const term of terminals) {
     const owner = machine(term.address), host = configured.get(owner);
-    if (!host || term.state !== 'live') continue;
-    const agent = byAddress.get(term.address);
-    const job = term.labels?.['octopus.job'] || jobName.exec(term.name)?.[1];
+    if (host === undefined || term.state !== 'live') continue;
+    const agent = byAddress.get(term.address), pane = byPane.get(term.address), labels = term.labels;
+    const job = labels?.['octopus.job'] || jobName.exec(term.name)?.[1];
     const match = teamName.exec(term.name);
-    // Compact core snapshots omit labels. Match the generated team space as well
+    // Compact snapshots omit labels. Require the generated space or tab as well
     // as the name so an unrelated terminal with a similar suffix is not adopted.
-    const team = term.labels?.['octopus.team'] || (match && agent?.space === owner+'sp'+match[2] ? match[2] : null);
+    const team = labels?.['octopus.team'] || (match && (agent?.space === owner+'sp'+match[2] ||
+      (pane?.tab?.slice(0,-1) === owner+'t'+match[2] && /^[0-7]$/.test(pane.tab.at(-1)))) ? match[2] : null);
     if (!agent && !term.status && !job && !team) continue;
-    const node = liveNode(host,term,agent);
+    const node = liveNode(hosts[host],term,agent,pane);
     if (Object.hasOwn(counts,node.state)) counts[node.state]++;
     if (job && recorded.has(owner+job)) {
       jobs.set(owner+job,node);
     } else if (team) {
-      const id = owner+team, role = term.labels?.['octopus.role'] || match?.[1];
-      if (!teams.has(id)) teams.set(id,{id,name:node.project || host.title,host:host.title,members:[]});
+      const id = owner+team, role = labels?.['octopus.role'] || match?.[1];
+      const project = absolute(labels?.['octopus.project']);
+      const path = project || absolute(term.cwd);
+      if (!teams.has(id)) teams.set(id,{id,name:node.project,host:node.host,hostIndex:host,members:[]});
       const group = teams.get(id);
-      node.name = titles.get(role) || term.labels?.where || node.name;
+      group.name ||= node.project;
+      if (project || !group.path) group.path = path;
+      node.id = 'team:'+id+':'+(role || node.address);
+      node.role = role;
+      node.name = titles.get(role) || labels?.where || node.name;
       if (role === 'manager') group.manager = node;
       else group.members.push(node);
     } else independent.push(node);
+  }
+  for (const group of teams.values()) {
+    group.name ||= group.path?.split(/[\\/]/).filter(Boolean).at(-1) || group.host;
+    for (const node of group.manager ? [group.manager,...group.members] : group.members) {
+      node.path = group.path || node.path;
+      if (node.role && node.path) node.edit = {host:group.hostIndex,path:node.path,role:node.role};
+    }
   }
   const flows = history.map(f => flowBoard(f,hosts,jobs,offline));
   return { counts, teams:[...teams.values()], independent, flows,

@@ -4,14 +4,16 @@ import { exec, theme } from 'herdr';
 import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
 import { roleName } from './roster.js';
 import { agentIds, agents, agentTitle } from './agents.js';
-import { approvalNames, availableTools, catalog, chooseAgain, fitForSave, fitProfile, modeNames, openProfile, risky, toolNames, validateProfile } from './profiles.js';
-import { choiceTitle, selection } from './models.js';
+import { approvalNames, availableTools, catalog, chooseAgain, fitForSave, fitProfile, hubSkill, modeNames, openProfile, risky, skillName, toolNames, validateProfile } from './profiles.js';
+import { choiceTitle, latestOnly, selection } from './models.js';
 import { ModelPicker } from './model-picker.js';
+import { Wand } from './wand.js';
 
-const modeTips = {auto:'Find skills on this machine and in the project, and add the ones you select',
-  pick:'Load only the skills you select', none:'Load no skills'};
+const modeTips = {auto:'Use native skill discovery and add any skills you assign here.',
+  pick:'Load only the skills you assign here.', none:'Load no skills.'};
+const skillSource = id => hubSkill(id) ? 'Skill Hub' : id.startsWith('./') ? 'Project' : 'Home';
 function toggle(list, key, on) {
-  return on ? [...list,key] : list.filter(x => x !== key);
+  return on ? (list.includes(key) ? list : [...list,key]) : list.filter(x => x !== key);
 }
 export class ProfileEditor {
   constructor(h,cwd,role,team,profile,save,cancel,project,type) {
@@ -25,11 +27,14 @@ export class ProfileEditor {
     this.first.set_value(profile.first);
     const override=profile.model || profile.effort ? selection(h,profile,project) : null;
     this.model=new ModelPicker(h,cwd,override,selection(h,null,project),'Project default');
-    this.search=input('','Search skills…'); this.search.on('change',(_,cx)=>cx.notify());
+    this.wand=new Wand();
+    this.search=input('','Search names, paths or sources…'); this.search.on('change',(_,cx)=>cx.notify());
+    this.hub=false; this.skillError=''; this.beginScan=latestOnly();
   }
   close() {
     this.closed=true;
     this.model.close();
+    this.wand.close();
     for (const s of [this.system,this.first,this.search]) s.release();
   }
   // null when the agent is not one this mod knows.
@@ -41,13 +46,30 @@ export class ProfileEditor {
     this.page=3; this.error='';
     if (!this.model.catalog && !this.model.loading) this.model.load(cx);
   }
+  openSkills(cx) {
+    this.page=1; this.error='';
+    if (!this.list) this.scan(cx);
+  }
   scan(cx) {
-    if (this.loading || this.role==='opinion') return;
-    this.loading=true; this.error='';
+    const hub=this.hub;
+    if (this.role==='opinion' || (this.loading && this.scanningHub===hub)) return;
+    const latest=this.beginScan(), assigned=this.p.mode==='none' ? [] : this.p.skills;
+    this.loading=true; this.scanningHub=hub; this.skillError='';
     cx.spawn(async context => {
-      try { this.list=await catalog(this.h,this.cwd,exec); }
-      catch (e) { this.error=e.message; }
-      finally { this.loading=false; if (!this.closed) context.notify(); }
+      try {
+        const list=await catalog(this.h,this.cwd,exec,{hub,assigned});
+        if (!latest() || this.closed) return;
+        const index=new Map();
+        for (const s of list) {
+          index.set(s.id,s);
+          for (const id of s.aliases || []) index.set(id,s);
+        }
+        this.list=list; this.skillIndex=index;
+      } catch (e) {
+        if (latest() && !this.closed) this.skillError=e.message || String(e);
+      } finally {
+        if (latest() && !this.closed) { this.loading=false; context.notify(); }
+      }
     });
   }
   apply() {
@@ -59,45 +81,99 @@ export class ProfileEditor {
       const p=fitForSave(this.p,c.agent,{system:this.system.value().trim(),first:this.first.value().trim(),
         agent:choice?.agent || '',model:choice?.model || '',effort:choice?.effort || ''});
       validateProfile(p,this.role,this.team,c.agent,this.h);
-      if (p.mode!=='none' && this.list && p.skills.some(id=>!this.list.some(s=>s.id===id))) throw new Error('Some selected skills are missing. Clear the selection and choose again.');
+      if (!this.loading && this.skillIndex) {
+        const missing=p.skills.find(id=>!this.skillIndex.has(id));
+        if (missing) throw new Error(`Skill not found: ${missing}. Remove it or refresh the catalog.`);
+        const files=new Set();
+        for (const id of p.skills) {
+          const skill=this.skillIndex.get(id);
+          if (files.has(skill)) throw new Error(`Skill ${id} is already selected through another path.`);
+          files.add(skill);
+        }
+      }
       this.save(p);
     } catch (e) { this.error=e.message; }
   }
   prompts() {
+    const choice=this.model.current();
     return v_flex().gap(8).size_full()
       .child(row().child(slot(label(this.model.choice?'AGENT AND MODEL  /  THIS PROFILE':'AGENT AND MODEL  /  PROJECT DEFAULT')))
-        .child(button('pick-model',choiceTitle(this.model.current())+'   ›',cx=>this.openModel(cx),false,'Choose the agent, model and reasoning level')))
-      .child(label(this.type?'ADDITIONAL INSTRUCTIONS  /  AFTER ROLE RESPONSIBILITIES':'ROLE INSTRUCTIONS  /  ADDED TO SYSTEM PROMPT').tooltip(this.type?.brief || 'Role instructions'))
+        .child(button('pick-model',choiceTitle(choice)+'   ›',cx=>this.openModel(cx),false,'Choose the agent, model and reasoning level')))
+      .child(row().child(slot(label(this.type?'ADDITIONAL INSTRUCTIONS  /  AFTER ROLE RESPONSIBILITIES':'ROLE INSTRUCTIONS  /  ADDED TO SYSTEM PROMPT')
+        .tooltip(this.type?.brief || 'Role instructions'))).child(this.wand.button('wand-instructions',this.system,'instructions',6000,this.h,choice)))
       .child(field(this.system,163,true))
-      .child(label(this.team ? 'INITIAL MESSAGE  /  SENT WHEN THE AGENT OPENS' : 'INITIAL MESSAGE  /  SENT WITH THE FLOW TASK'))
+      .child(row().child(slot(label(this.team ? 'INITIAL MESSAGE  /  SENT WHEN THE AGENT OPENS' : 'INITIAL MESSAGE  /  SENT WITH THE FLOW TASK')))
+        .child(this.wand.button('wand-initial',this.first,'initial',3000,this.h,choice)))
       .child(field(this.first,96,true));
   }
-  // Edits go to this.p; what is shown and checked comes from the fitted copy f.
+  unassign(id) {
+    const p=this.p;
+    p.skills=id===undefined ? [] : p.skills.filter(s=>s!==id);
+    if (!p.skills.length && p.mode==='pick') p.mode='none';
+    this.error='';
+  }
   skills(fit) {
     const t=theme(), p=this.p, f=fit.profile, agent=this.model.current().agent, meta=agents[agent], title=agentTitle(agent);
     if (this.role==='opinion') return text('Second Opinion does not use project context or skills. Choose another role to enable skills.',t.muted);
-    const q=this.search.value().trim().toLowerCase();
-    const shown=(this.list||[]).filter(s=>!q || s.id.toLowerCase().includes(q));
-    const on=f.mode!=='none', pick=meta.skills.includes('pick');
+    const assigned=f.mode==='none' ? [] : p.skills, assignedByRow=new Map(), assignedNames=meta.skillsByName ? new Set() : null;
+    for (const id of assigned) {
+      const skill=this.skillIndex?.get(id);
+      if (skill) assignedByRow.set(skill,id);
+      assignedNames?.add(skillName(id).toLowerCase());
+    }
+    const query=this.search.value().toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const shown=(this.list || []).filter(s=>{
+      if (!this.hub && hubSkill(s.id) && !assignedByRow.has(s)) return false;
+      if (!query.length) return true;
+      const haystack=`${s.name} ${s.id} ${skillSource(s.id)}`.toLowerCase();
+      return query.every(word=>haystack.includes(word));
+    });
+    const pick=meta.skills.includes('pick');
     const hint=!f.mode ? chooseAgain(p,agent,'mode') :
-      f.mode==='pick' ? 'Only the selected skills load, from this machine. Skills do not grant tool permissions.' :
-      f.mode==='none' ? (pick ? 'Skills are off. Check a skill to load only the skills you select.' : 'Skills are off. Check a skill to turn discovery on and add it.') :
-      pick ? `${title} discovers skills on this machine and in the project. Selected skills are added. Skills do not grant tool permissions.` :
-      `${title} always discovers its own skills; selected skills are added.`;
+      f.mode==='pick' ? 'Only the assigned skills load. Skills do not grant tool permissions.' :
+      f.mode==='none' ? (pick ? 'Assign a skill to turn on Selected only.' : `Assign a skill to turn on Discovery for ${title} and add your selection.`) :
+      `${title} discovers its own skills and adds your selections. Removing an assignment does not disable discovery.`;
+    const message=this.skillError || (this.loading ? 'Refreshing skills…' : query.length ? 'No skills match this search.' : 'No skills found on this host or in this project.');
     return v_flex().gap(8).size_full()
-      .child(row().children(Object.keys(modeNames).filter(mode=>meta.skills.includes(mode)).map(mode=>button('mode-'+mode,modeNames[mode],()=>{ p.mode=mode; },f.mode===mode,modeTips[mode])))
-        .child(slot(div())).child(button('rescan',this.loading?'Scanning…':'Refresh',cx=>this.scan(cx))))
-      .child(row().child(slot(field(this.search))).child(text(`${on?p.skills.length:0} selected · ${shown.length} shown`,t.muted))
-        .child(button('clear-skills','Clear',()=>{ p.skills=[]; if (f.mode==='pick') p.mode='none'; })))
+      .child(row().h(34).flex_none()
+        .children(Object.keys(modeNames).filter(mode=>meta.skills.includes(mode)).map(mode=>button('mode-'+mode,modeNames[mode],()=>{
+          p.mode=mode; this.error='';
+          if (mode==='none') p.skills=[];
+        },f.mode===mode,modeTips[mode])))
+        .child(slot(div())).child(button('skill-hub',this.hub ? 'Hide Skill Hub' : 'Show Skill Hub',cx=>{
+          this.hub=!this.hub; this.scan(cx);
+        },this.hub,'Browse skills stored in the Skill Hub, including disabled Godot skills. Assigning one only affects this profile.'))
+        .child(button('rescan',this.loading?'Scanning…':'Refresh',cx=>this.scan(cx),false,'Reload skills from this host and project')))
       .child(text(hint,f.mode?t.muted:t.blocked,11.5).tooltip(hint))
+      .child(row().child(slot(label(`ASSIGNED · ${assigned.length}`)))
+        .when(assigned.length>0,el=>el.child(button('clear-skills','Clear',()=>this.unassign()))))
+      .child(v_flex().id('assigned-skills').h(assigned.length ? Math.min(4,assigned.length)*32 : 18).flex_none().overflow_y_scrollbar().gap(3)
+        .when(!assigned.length,el=>el.child(text('No skills assigned.',t.muted)))
+        .children(assigned.map(id=>{
+          const skill=this.skillIndex?.get(id), missing=this.skillIndex && !skill && !this.loading;
+          return row().flex_shrink_0().rounded(6).bg(t.surface).px(6)
+            .child(slot(text(skillName(id),missing?t.blocked:t.accent).tooltip(id)))
+            .child(text(missing?'Not found':skillSource(id),missing?t.blocked:t.dim,11))
+            .child(button('remove-skill-'+id,'Remove',()=>this.unassign(id),false,`Remove ${skillName(id)} from this profile`));
+        })))
+      .child(row().child(slot(field(this.search))).child(text(`${shown.length} shown`,t.muted))
+        .when(query.length>0,el=>el.child(button('clear-skill-search','Reset search',()=>this.search.set_value('')))))
+      .when(Boolean(this.skillError && shown.length),el=>el.child(text(this.skillError,t.blocked,11.5).tooltip(this.skillError)))
       .child(v_flex().id('catalog').flex_1().min_h(0).overflow_y_scrollbar().gap(3)
-        .when(!shown.length && !this.loading,e=>e.child(text('No matching skills.',t.muted)))
-        .children(shown.map(s=>row().flex_shrink_0().rounded(6).bg(t.surface).px(5)
-          .child(checkbox('skill-'+s.id,on && p.skills.includes(s.id),s.name,checked=>{
-            p.skills=toggle(on?p.skills:[],s.id,checked);
-            if (f.mode==='none') p.mode=pick?'pick':'auto';
-            else if (f.mode==='pick' && !p.skills.length) p.mode='none';
-          },s.file)).child(slot(text(s.id,t.dim,11).tooltip(s.file))))));
+        .when(!shown.length,e=>e.child(text(message,this.skillError?t.blocked:t.muted).tooltip(message)))
+        .children(shown.map(s=>{
+          const selected=assignedByRow.get(s), conflict=!selected && assignedNames !== null && assignedNames.has(s.name.toLowerCase());
+          const tip=conflict ? `Remove the other ${s.name} skill before assigning this one. ${title} cannot load two selections with the same name.` : s.file;
+          return row().flex_shrink_0().rounded(6).bg(t.surface).px(5)
+            .child(slot(checkbox('skill-'+s.id,Boolean(selected),s.name,checked=>{
+              if (!checked) { this.unassign(selected || s.id); return; }
+              if (selected || conflict) return;
+              p.skills=toggle(p.skills,s.id,true);
+              if (p.mode==='none') p.mode=pick?'pick':'auto';
+              this.error='';
+            },tip,conflict)))
+            .child(text(skillSource(s.id),t.dim,11).tooltip(s.id));
+        })));
   }
   permissions(fit) {
     const t=theme(), p=this.p, f=fit.profile, agent=this.model.current().agent, meta=agents[agent], title=agentTitle(agent);
@@ -130,7 +206,7 @@ export class ProfileEditor {
       .child(row().child(slot(text(`${roleName(this)}  /  ${this.team?'Project team':'Flow step'}`,t.foreground,16).font_semibold()))
         .child(text(`${agentTitle(agent)} · ${this.h.title} · ${this.cwd.split(/[\\/]/).pop()}`,t.muted).tooltip(this.cwd)))
       .child(row().children(tabs.map((name,i)=>
-        button('page-'+i,name,cx=>{this.page=i;this.error='';if(i===1 && !this.list)this.scan(cx);},this.page===i)))
+        button('page-'+i,name,cx=>{if(i===1) this.openSkills(cx); else {this.page=i;this.error='';}},this.page===i)))
         .child(button('page-model','Agent and model',cx=>this.openModel(cx),this.page===3)))
       .child(div().flex_1().min_h(0).child(page))
       .child(text(this.error || 'Open sessions are unchanged. Herdr saves these settings and messages, so do not enter secrets.',this.error?t.blocked:t.muted,11.5).tooltip(this.error))

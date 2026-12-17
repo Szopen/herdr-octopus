@@ -1,12 +1,14 @@
 import { View, div } from 'gpui-kit';
 import { v_flex, Textarea, TextareaState } from 'gpui-base';
 import { checking, closeOverlay, exec, focused, machines, openOverlay, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
-import { hosts, recipes, step, route, folder, validate, preflight, launchArgs, collect } from './flow.js';
+import { hosts, recipes, step, route, folder, validate, preflight, collect } from './flow.js';
+import { automatic, history, launchStage, liveFor, pauseRun, repeat, runById, saveRun, uid } from './runner.js';
+import { Wand } from './wand.js';
 import { stages } from './stages.js';
 import { canDelegate, projects, projectTeam, teamSteps, openTeam, teamTerminals } from './team.js';
 import { roleName } from './roster.js';
 import { membersFor, RoleEditor, teams, types } from './role-editor.js';
-import { agentCommand, baseProfile, canEdit, projectKey } from './profiles.js';
+import { baseProfile, canEdit, projectKey } from './profiles.js';
 import { ProfileEditor } from './profile-editor.js';
 import { ModelPicker } from './model-picker.js';
 import { choiceTitle, defaultModel, plainCommand, selection } from './models.js';
@@ -14,20 +16,21 @@ import { agentTitle } from './agents.js';
 import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
 import { ready as syncReady, syncCommand, syncSummary } from './sync.js';
 
-const uid = () => Date.now().toString(16) + Math.floor(Math.random() * 0x10000000).toString(16).padStart(7, '0');
 const saved = () => shared('octopus.recipes') || [];
-const history = () => shared('octopus.history') || [];
 const teamProfiles = () => shared('octopus.profiles') || {};
 const projectModels = () => shared('octopus.models') || {};
 // Stored as { agent, model, effort }. selection() gives an entry saved before agents existed its agent.
 const projectModel = (host,path) => selection(hosts[host],null,projectModels()[projectKey(host,path)] || null);
 const flowDefaults = paths => paths.map((path,i)=>projectModel(i,path));
-const liveFor = job => terminals().find(t => t.state === 'live' && (t.labels?.['octopus.job'] === job.id || t.name === 'oct-' + job.id));
+const skillCount = p => p?.mode !== 'none' && p?.skills?.length ? `Skills · ${p.skills.length}` : 'Skills';
+const deckPane = () => panes().find(p => p.mod === 'octopus-overview');
 const status = { working: 'Working', idle: 'Idle', blocked: 'Needs input', done: 'Done', error: 'Error' };
 
 export default class Workshop extends View {
   init(_p, cx) {
-    const paths = shared('octopus.paths') || {}, pending = shared('octopus.fromFleet');
+    const intent = props()?.inspect;
+    const paths = shared('octopus.paths') || {}, pending = !intent && shared('octopus.fromFleet');
+    this.cycles = input('3','∞');
     const here = focused(), active = spaces().find(s => s.active);
     this.dirs = hosts.map((h, i) => {
       const path = active?.machine === h.on && (here?.cwd || active.folder);
@@ -54,16 +57,22 @@ export default class Workshop extends View {
       const project = projects.find(p => p.host === this.host && p.path === dir);
       this.load(project || {name:'Project team', team:true, steps:teamSteps()});
       const open = history().find(f => !f.closed);
-      if (open) this.showRun(open);
+      if (open && !intent) this.showRun(open);
     }
-    if (!checking() && this.links.length) this.syncAction(cx, 'list');
+    if (!checking() && intent) this.inspect(cx,intent);
+    else if (!checking() && this.links.length) this.syncAction(cx, 'list');
   }
   close() {
     this.closeProfile();
-    for (const s of [...this.dirs, this.goal, this.task, this.output, this.name, ...this.lines.map(l => l.note)]) s.release();
+    this.wand.close();
+    for (const s of [...this.dirs, this.goal, this.task, this.output, this.name, this.cycles, ...this.lines.map(l => l.note)]) s.release();
   }
   load(r) {
     this.closeProfile();
+    this.wand?.close(); this.wand = new Wand();
+    this.autoAdvance = r.autoAdvance === true;
+    this.loop = r.loop === true;
+    this.cycles.set_value(r.maxCycles === 0 ? '' : String(r.maxCycles ?? 3));
     this.name?.release();
     for (const l of this.lines || []) l.note.release();
     this.name = input(r.name, 'Flow name');
@@ -82,7 +91,10 @@ export default class Workshop extends View {
     validate(steps);
     const name = this.name.value().trim();
     if (!name) throw new Error('Give this flow a name.');
-    return { name, host:this.host, steps, paths: this.dirs.map((s,i) => this.host === 'all' || i === this.host ? s.value().trim() : '') };
+    const limit = this.cycles.value().trim();
+    if (this.loop && limit && !/^(?:[2-9]|[1-9][0-9]{1,2})$/.test(limit)) throw new Error('Set 2–999 cycles, or leave blank to loop until stopped.');
+    return { name, host:this.host, steps, autoAdvance:this.autoAdvance, loop:this.loop, maxCycles:this.loop ? Number(limit) : 3,
+      paths: this.dirs.map((s,i) => this.host === 'all' || i === this.host ? s.value().trim() : '') };
   }
   save(copy) {
     try {
@@ -93,15 +105,43 @@ export default class Workshop extends View {
       this.source = r.id; this.message = 'Flow and project paths saved. The task is not part of the template.';
     } catch (e) { this.message = e.message; }
   }
-  saveRun(flow) {
-    const others = history().filter(x => x.id !== flow.id);
-    const recent = others.filter(x => x.closed).slice(0, 11);
-    setShared('octopus.history', [flow, ...others.filter(x => !x.closed), ...recent]);
+  deck(id) {
+    const pane = deckPane();
+    if (pane) {
+      if (id) setShared('octopus.deckFlow',id);
+      run('pane.focus',{pane:pane.pane});
+    } else run('tab.new',{name:'Mission Control',mod:'octopus-overview',props:id ? {flowId:id} : {}});
+  }
+  inspect(cx,intent) {
+    const {flowId,stepIndex,skills,role,host,path} = intent;
+    if (flowId) {
+      const flow = runById(flowId);
+      if (!flow) { this.message='This run is no longer available.'; return; }
+      this.showRun(flow);
+      if (stepIndex == null) return;
+      if (!flow.steps[stepIndex]) { this.message='This step is no longer available.'; return; }
+      const launched = flow.rounds.reduce((n,jobs)=>n+jobs.length,0);
+      const upcoming = !flow.closed && !flow.finished && (stepIndex >= launched || repeat(flow));
+      if (upcoming) pauseRun(flow.id);
+      this.load(flow);
+      this.source = flow.recipeId;
+      this.task.set_value(flow.task);
+      if (upcoming) this.current=flow.id;
+      this.editProfile(cx,this.lines[stepIndex],false,skills,upcoming ? runById(flow.id) : null);
+      return;
+    }
+    if (role) {
+      if (hosts[host] && path) this.load({name:'Project team',team:true,steps:teamSteps(),host,paths:{[host]:path}});
+      const member=membersFor(projectKey(this.host,this.dirs[this.host].value())).find(m=>m.role===role);
+      if (member) this.editProfile(cx,member,true,skills);
+      else this.message='This role is no longer on the project roster.';
+    } else if (this.lines[stepIndex]) this.editProfile(cx,this.lines[stepIndex],false,skills);
   }
   showRun(flow) {
     this.closeProfile();
     this.current = flow.id; this.message = ''; this.confirm = false; this.syncPage = false;
-    this.output.set_value(''); this.collected = false;
+    this.wand.close(); this.wand = new Wand();
+    this.output.set_value(''); this.collected = null;
   }
   work(cx, fn) {
     if (this.busy) return;
@@ -164,7 +204,7 @@ export default class Workshop extends View {
       .child(row().child(slot(div())).child(button('back-model','Cancel',()=>this.closeProfile()))
         .child(button('apply-model',this.standalone?launch:'Save for this project',()=>this.saveModel(),true)));
   }
-  editProfile(cx, entry, team) {
+  editProfile(cx, entry, team, skills = false, run = null) {
     const {role,type}=entry, line=team?null:entry;
     const host = this.host === 'all' ? line.host : this.host;
     const h = hosts[host], paths = this.dirs.map(d => d.value().trim());
@@ -178,12 +218,23 @@ export default class Workshop extends View {
           const all = teamProfiles(), profiles = {...all[key]};
           if (next) profiles[role] = next; else delete profiles[role];
           setShared('octopus.profiles',{...all,[key]:profiles});
+        } else if (run) {
+          const latest = runById(run.id);
+          if (!latest || latest.revision !== run.revision) {
+            this.profile.error='Run changed. Reopen this step from Mission Control.'; return;
+          }
+          const steps = run.steps.map((s,i)=>i===this.lines.indexOf(line) ? {...s,profile:next || undefined} : s);
+          validate(steps,false,run.defaults);
+          saveRun({...run,steps});
         } else if (next) line.profile = next; else delete line.profile;
         this.closeProfile();
-        this.message = team ? 'Profile saved. Start a new team to apply it without interrupting open sessions.' : 'Applied to this step. Save the flow to keep it.';
-      },()=>this.closeProfile(),projectModel(host,paths[host]),type);
+        this.message = team ? 'Profile saved. Start a new team to apply it without interrupting open sessions.' :
+          run ? 'Saved for the next launch of this step. Open terminals are unchanged.' : 'Applied to this step. Save the flow to keep it.';
+      },()=>this.closeProfile(),run?.defaults?.[host] || projectModel(host,paths[host]),type);
       this.profile.openModel(context);
-      this.message = team ? 'Applies only to new team members.' : 'Only this step changes. Open teams are unaffected.';
+      if (skills) this.profile.openSkills(context);
+      this.message = team ? 'Applies only to new team members.' : run ? 'Applies to upcoming launches only. Resume Auto from the monitor.' :
+        props()?.inspect?.flowId ? 'Editing a copy for a future run. Open sessions will not change.' : 'Only this step changes. Open teams are unaffected.';
     });
   }
   useAsTeam(cx) {
@@ -278,46 +329,22 @@ export default class Workshop extends View {
   }
   launch(cx, previous) {
     this.work(cx, async () => {
-      const flow = previous || { ...this.config(), task: this.task.value().trim(), id: uid(), rounds: [] };
+      const flow = previous || { ...this.config(), task:this.task.value().trim(), id:uid(), recipeId:this.source, rounds:[] };
       if (!flow.task || flow.task.length > 4000) throw new Error('Enter a task of 1–4,000 characters.');
-      const groups = stages(flow.steps), group = groups[flow.rounds.length];
       const handoff = previous ? this.output.value().trim() : '';
-      if (previous && (!this.collected || !handoff)) throw new Error('Collect the reports and review the handoff first.');
-      const jobs = group.map(step => ({ step, id: uid() }));
-      // Freeze inherited choices for the run; still re-check availability before each stage.
-      const defaults = flow.defaults || flowDefaults(flow.paths);
-      await preflight(previous ? group : flow.steps, flow.paths, exec, defaults);
-      // Each flow step is its own session, named after its job.
-      const launches = await Promise.all(jobs.map(async job => {
-        const s = job.step, h = hosts[s.host];
-        const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
-        const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,
-          {project:defaults[s.host],type:s.type,parallel:group.length>1,job:job.id,session:job.id});
-        return { argv: launchArgs(job, flow, handoff, command), agent: command.agent, notes: command.notes || [] };
-      }));
-      // A stricter setting than the profile asked for, such as MCP off. Kept on the job for the run monitor.
-      jobs.forEach((job, i) => { if (launches[i].notes.length) job.note = launches[i].notes.join(' '); });
-      const notes = jobs.filter(j => j.note).map(j => `${hosts[j.step.host].title} · ${roleName(j.step)}: ${j.note}`);
-      const next = { ...flow, defaults, rounds: [...flow.rounds, jobs] };
-      this.saveRun(next); this.showRun(next);
-      this.message = 'Opening terminals. You can also track them in Fleet.';
-      await Promise.all(jobs.map(async (job, i) => {
-        try {
-          const result = await exec(hosts[0].hc, launches[i].argv, { timeout: 95000 });
-          if (result.code) throw new Error(result.stderr || 'Launch failed');
-          const t = JSON.parse(result.stdout);
-          job.address = t.address;
-          if (t.state !== 'live') job.error = `${agentTitle(launches[i].agent)} failed to start. Check the terminal.`;
-        } catch (e) { job.error = String(e).slice(0, 250); }
-        this.saveRun(next);
-      }));
-      this.message = [jobs.some(j => j.error) ? 'A step failed to start. Check the terminal before retrying.' : 'Agents started. Wait for them to finish before collecting reports.', ...notes].join(' ');
+      if (previous && (this.collected !== flow.rounds.at(-1)[0].id || !handoff)) throw new Error('Collect the reports and review the handoff first.');
+      const next = await launchStage({...flow,defaults:flow.defaults || flowDefaults(flow.paths)},handoff);
+      if (!next) { this.message='Run changed. Review the current stage.'; return; }
+      this.showRun(next);
+      if (automatic(next)) this.deck(next.id);
+      const notes = next.rounds.at(-1).filter(j => j.note).map(j => `${hosts[j.step.host].title} · ${roleName(j.step)}: ${j.note}`);
+      this.message = [next.issue || (automatic(next) ? 'Auto is on. Keep the Mission Control tab open.' : 'Agents started. Wait for them to finish before collecting reports.'), ...notes].join(' ');
     });
   }
   collect(cx, jobs) {
     this.work(cx, async () => {
       const report = await collect(jobs, readTextFile);
-      this.output.set_value(report); this.collected = true;
+      this.output.set_value(report); this.collected = jobs[0].id;
       this.message = 'Reports collected. Review the text before sending it to the next stage.';
     });
   }
@@ -335,7 +362,7 @@ export default class Workshop extends View {
         .children(projects.map((p,i) => nav('project'+i,p.name,hosts[p.host].title+'  ·  Team of '+membersFor(projectKey(p.host,p.path)).length,!this.current && this.teamMode && this.host===p.host && this.dirs[p.host].value()===p.path,() => this.load(p))))
         .child(button('role-library','Agent types   /   + Create',()=>this.editTypes('library')))
         .when(history().length > 0, e => e.child(label('RUNS').mt(9).mb(3)).children(history().map(f => nav('run' + f.id, f.name,
-          `${f.closed ? 'Archived' : 'Stage ' + f.rounds.length} · ${f.task.slice(0, 24)}`, this.current === f.id, () => this.showRun(f)))))
+          `${f.closed ? 'Archived' : f.finished ? 'Complete' : f.paused ? 'Paused' : (f.autoAdvance ? 'Auto · ' : '') + 'Stage ' + f.rounds.length} · ${f.task.slice(0, 24)}`, this.current === f.id, () => this.showRun(f)))))
         .when(saved().length > 0, e => e.child(label('SAVED FLOWS').mt(8).mb(3)).children(saved().map(template)))
         .child(label('STARTER FLOWS').mt(8).mb(3)).children(recipes.map(template)))
       .child(button('fleet', 'Fleet', () => this.switchTo('octopus-fleet')))
@@ -347,13 +374,13 @@ export default class Workshop extends View {
     else if (this.teamMode) {
       const path=this.dirs[this.host].value().trim(), key=projectKey(this.host,path);
       const members=membersFor(key), profiles=teamProfiles()[key] || {}, project=projectModel(this.host,path);
-      options.team = {name:path.split(/[\\/]/).filter(Boolean).pop() || 'Project team', host:hosts[this.host].title,
+      options.team = {name:path.split(/[\\/]/).filter(Boolean).pop() || 'Project team', host:hosts[this.host].title, goal:this.goal.value(),
         managed:canDelegate(members,profiles), members:members.map(m=>({role:m.role,name:m.title,detail:m.brief,
           agent:agentTitle(selection(hosts[this.host],profiles[m.role],project).agent)}))};
     } else {
       const steps = this.lines.map(s => ({role:s.role,type:s.type,host:s.host,parallel:s.parallel,note:s.note.value(),profile:s.profile}));
       options.draft = {id:'draft', name:this.name.value().trim() || 'Untitled flow', steps:route(steps,this.host), rounds:[],
-        defaults:flowDefaults(this.dirs.map(d=>d.value().trim()))};
+        task:this.task.value(), autoAdvance:this.autoAdvance, loop:this.loop, defaults:flowDefaults(this.dirs.map(d=>d.value().trim()))};
     }
     openOverlay({mod:'octopus-overview',width:1060,height:680,props:options});
   }
@@ -376,13 +403,15 @@ export default class Workshop extends View {
     const cards=members.map(m=>{
       const p=profiles[m.role], choice=selection(hosts[this.host],p,project);
       const lead=managed && m.role==='manager';
-      return v_flex().id('member-'+m.key).flex_1().min_w(0).gap(3).rounded(8).px(10).py(6).cursor_pointer()
-        .bg(lead?t.selected:t.surface).hover(s=>s.bg(t.hover)).tooltip(`${m.brief}\n${agentTitle(choice.agent)} · ${choice.model} · ${p?.model?'Chosen in this profile':'Project default'}\nEdit profile`)
-        .on_click((_,cx)=>{this.editProfile(cx,m,true);cx.notify();})
-        .child(row().child(slot(text(m.title,lead?t.accent:t.foreground,13).font_semibold()))
-          .when(Boolean(p?.mcp ?? hosts[this.host].mcp),el=>el.child(text('MCP',t.accent,11)))
-          .child(text(lead?'Dispatch':canEdit({...m,profile:p})?'Can edit':'File reads',lead?t.accent:t.muted,11)))
-        .child(row().child(slot(text(choiceTitle(choice),p?.model?t.accent:t.muted,11.5))).child(text('Edit  ›',t.muted,11)));
+      return row().flex_1().min_w(0).rounded(8).px(9).py(7).bg(lead?t.selected:t.surface)
+        .child(v_flex().id('member-'+m.key).flex_1().min_w(0).gap(4).cursor_pointer().hover(s=>s.bg(t.hover))
+          .tooltip(`${m.brief}\n${agentTitle(choice.agent)} · ${choice.model} · ${p?.model?'Chosen in this profile':'Project default'}\nEdit profile`)
+          .on_click((_,cx)=>{this.editProfile(cx,m,true);cx.notify();})
+          .child(row().child(slot(text(m.title+'  ›',lead?t.accent:t.foreground,13).font_semibold()))
+            .when(Boolean(p?.mcp ?? hosts[this.host].mcp),el=>el.child(text('MCP',t.accent,11)))
+            .child(text(lead?'Dispatch':canEdit({...m,profile:p})?'Can edit':'File reads',lead?t.accent:t.muted,11)))
+          .child(text(choiceTitle(choice),p?.model?t.accent:t.muted,11.5)))
+        .child(button('skills-'+m.key,skillCount(p),cx=>this.editProfile(cx,m,true,true),false,'Assign skills to '+m.title));
     });
     const rows=[];
     for (let i=0;i<cards.length;i+=2) rows.push(row().flex_none().child(cards[i]).child(cards[i+1] || slot(div())));
@@ -392,13 +421,16 @@ export default class Workshop extends View {
       .child(text(managed?'One goal. The manager can assign any members in parallel, skip roles or request revisions. No stage gates.':
         'For delegation, include the Agent Manager, enable its team tool and select at least one teammate.',t.muted,12))
       .child(v_flex().flex_1().min_h(0).gap(7).id('members').overflow_y_scrollbar().children(rows))
-      .when(managed,el=>el.child(label('TEAM GOAL  /  ONLY THE MANAGER RECEIVES THIS')).child(field(this.goal,68,true)))
+      .when(managed,el=>el.child(row().child(slot(label('TEAM GOAL  /  ONLY THE MANAGER RECEIVES THIS')))
+        .child(this.wand.button('goal',this.goal,'goal',4000,hosts[this.host],selection(hosts[this.host],profiles.manager,project))))
+        .child(field(this.goal,68,true)))
       .child(row().child(slot(text('Profiles apply to new sessions. Tool approvals still apply.',t.muted,11.5)))
         .when(Boolean(running),el=>el.child(button('new-team',goal?'New team + goal':'+ New team',cx=>this.team(cx,true),false,'Start a separate team without closing any agents.')))
         .child(button('open-team',goal?'Send to Manager':'Open team',cx=>this.team(cx),true,'Reuse a matching team or open the selected members.')));
   }
   editor() {
     const t = theme(); let level = 0;
+    const taskHost = this.host === 'all' ? this.lines[0].host : this.host;
     const add = parallel => this.lines.push({ ...step(this.host === 'all' ? 0 : this.host, 'plan', '', parallel), note: input('', 'Step instructions') });
     return v_flex().size_full().gap(11)
       .child(row().child(button('team-mode','Team',()=>{
@@ -440,35 +472,52 @@ export default class Workshop extends View {
           },false,'Cycle through open workspaces'));
       }).filter(Boolean)))
       .when(this.teamMode,el=>el.child(this.teamPanel()))
-      .when(!this.teamMode,el=>el.child(field(this.task, this.host === 'all' ? 48 : 56, true))
-      .child(row().child(slot(label('FLOW  /  SAME NUMBER RUNS IN PARALLEL'))).child(button('serial','+ Stage', () => add(false)))
+      .when(!this.teamMode,el=>el.child(row().child(slot(field(this.task, this.host === 'all' ? 48 : 56, true)))
+        .child(this.wand.button('task',this.task,'task',4000,hosts[taskHost],projectModel(taskHost,this.dirs[taskHost].value()))))
+      .child(row().child(checkbox('auto-advance',this.autoAdvance,'Auto',on=>{this.autoAdvance=on;},'Send final reports without manual review. Keep the Mission Control tab open.'))
+        .child(checkbox('loop',this.loop,'Loop',on=>{this.loop=on;},'Pass the last report to stage one of the next cycle. Each cycle starts new agents.'))
+        .when(this.loop,e=>e.child(label('CYCLES')).child(div().w(48).child(field(this.cycles,28)).tooltip('2–999 cycles. Blank repeats until stopped.')))
+        .child(slot(text(this.autoAdvance ? 'No handoff review · model charges apply' : 'Review each handoff',this.autoAdvance?t.blocked:t.muted,11.5)))
+        .child(button('serial','+ Stage', () => add(false)))
         .child(button('parallel','+ Parallel', () => add(true))))
       .child(v_flex().id('steps').flex_1().min_h(0).overflow_y_scrollbar().gap(6).children(this.lines.map((s,i) => {
         if (i === 0 || !s.parallel) level++;
         const isWrite = canEdit(s), host=this.host==='all'?s.host:this.host;
         const choice=selection(hosts[host],s.profile,projectModel(host,this.dirs[host].value())), title=choiceTitle(choice);
-        return row().flex_shrink_0().rounded(8).bg(t.surface).p(6)
+        return row().flex_shrink_0().rounded(8).bg(t.surface).p(6).gap(4)
           .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
           .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
           .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
           // A long title ends in an ellipsis; the tooltip has all of it.
           .child(button('agent'+i,div().min_w(0).truncate().child(choiceTitle(choice,true)),cx=>this.editProfile(cx,s,false),false,
             `${title}\nEdit this step’s agent, model, instructions, skills and tools`).w(150).text_color(s.profile?.model?t.accent:t.foreground))
-          .child(slot(field(s.note))).child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
-          .child(button('rm'+i,'×', () => { if (this.lines.length > 1) this.lines.splice(i,1)[0].note.release(); },false,'Remove step'));
+          .when(s.role!=='opinion',el=>el.child(button('skills-step'+i,skillCount(s.profile),cx=>this.editProfile(cx,s,false,true),false,'Assign skills to this step')))
+          .child(slot(field(s.note))).child(this.wand.button('note'+i,s.note,'step',1600,hosts[host],choice))
+          .child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
+          .child(button('rm'+i,'×', () => {
+            if (this.lines.length > 1) {
+              this.wand.close(); this.wand = new Wand();
+              this.lines.splice(i,1)[0].note.release();
+            }
+          },false,'Remove step'));
       })))
-      .child(row().child(slot(text(this.host === 'all' ? 'Only machines assigned to steps will run.' : `${hosts[this.host].title} only · ${this.lines.length} steps · Review each handoff`, t.muted, 11.5)))
+      .child(row().child(slot(text(this.loop && !this.cycles.value().trim() ? 'Repeats until stopped · new agents each cycle' :
+        `${this.host==='all'?'Distributed':hosts[this.host].title} · ${this.lines.length} steps · Same stage runs in parallel`, t.muted, 11.5)))
         .child(button('probe','Check setup', cx => this.check(cx), false, 'Checks availability without starting agents or sending prompts'))
         .child(button('run','Start first stage', cx => this.launch(cx), true))));
   }
   monitor(flow) {
-    const t = theme(), groups = stages(flow.steps), idx = flow.rounds.length, jobs = flow.rounds[idx-1], next = groups[idx];
+    const t = theme(), groups = stages(flow.steps), idx = flow.rounds.length, jobs = flow.rounds[idx-1];
+    const next = !flow.closed && !flow.finished && (groups[idx] || (repeat(flow) ? groups[0] : null)), auto = automatic(flow);
+    const first = jobs[0].step, h = hosts[first.host], live = terminals();
+    const state = flow.finished ? 'Complete' : flow.closed ? 'Archived' : flow.paused ? 'Paused' : auto ? (deckPane() ? 'Auto' : 'Open Mission Control to run Auto') : 'Manual';
     return v_flex().size_full().gap(10)
-      .child(row().child(slot(text(flow.name, t.foreground, 16).font_semibold())).child(text(`Stage ${idx} / ${groups.length}`, t.accent))
+      .child(row().child(slot(text(flow.name, t.foreground, 16).font_semibold())).child(text(`${state}  ·  Stage ${idx} / ${groups.length}`, t.accent))
+        .when(Boolean(flow.loop || flow.cycle>1),el=>el.child(text(`Cycle ${flow.cycle || 1} / ${flow.maxCycles || '∞'}`,t.muted)))
         .child(button('clone','Open in editor', () => { if (!this.busy) { this.load(flow); this.source = null; this.task.set_value(flow.task); } })))
       .child(div().max_h(65).id('task').overflow_y_scrollbar().p(10).rounded(8).bg(t.surface).child(flow.task))
       .child(v_flex().id('jobs').max_h(176).min_h(40).overflow_y_scrollbar().gap(4).children(flow.rounds.flatMap((round, k) => round.map(j => {
-        const term = liveFor(j), h = hosts[j.step.host], state = term?.status;
+        const term = liveFor(j,live), h = hosts[j.step.host], state = term?.status;
         return row().flex_shrink_0().p(6).rounded(6).bg(t.surface).child(text(`${k+1}  /  ${h.title}  ·  ${roleName(j.step)}`, t.foreground))
           .when(Boolean(flow.defaults),el=>el.child(text(choiceTitle(selection(h,j.step.profile,flow.defaults[j.step.host]),true),t.accent,11)))
           .child(slot(text(j.error || j.step.note, j.error ? t.blocked : t.muted, 11.5).tooltip(j.error || j.step.note)))
@@ -479,24 +528,48 @@ export default class Workshop extends View {
             run(panes().some(p => p.terminal === term.address) ? 'pane.focus' : 'terminal.peek', { terminal: term.address });
           })));
       }))))
-      .child(row().child(slot(label('STAGE REPORT  /  FINAL RESPONSES ONLY'))).child(button('read','Collect reports', cx => this.collect(cx, jobs))))
-      .child(div().min_h(0).flex_1().child(Textarea.new(this.output).size_full().p(11).rounded(8).bg(t.background).border_1().border_color(t.input).text_color(t.foreground)))
+      .when(Boolean(flow.issue),el=>el.child(text(flow.issue,t.blocked).tooltip(flow.issue)))
+      .child(row().child(slot(label(auto?'AUTO  /  WAITING FOR ALL FINAL REPORTS':'STAGE REPORT  /  HANDOFF')))
+        .when(!flow.closed && !flow.finished && flow.loop,el=>el.child(button('stop-loop','Stop loop',()=>{
+          if (!this.busy) saveRun({...flow,loop:false});
+        },false,'Finish the current cycle without starting another')))
+        .when(!flow.closed && !flow.finished && flow.autoAdvance,el=>el.child(button('pause-auto',auto?'Pause Auto':'Resume Auto',()=>{
+          if (this.busy) return;
+          if (auto) pauseRun(flow.id);
+          else { saveRun({...flow,paused:false,issue:''}); this.showRun(flow); this.deck(flow.id); }
+          this.message=auto?'Auto paused. Running terminals are unchanged.':'Auto uses original reports, not edited drafts.';
+        },false,'Auto forwards final reports without manual edits. Tool approvals still apply.')))
+        .when(!auto,el=>el.child(button('read','Collect reports', cx => this.collect(cx, jobs)))
+          .child(this.wand.button('handoff',this.output,'handoff',16000,h,selection(h,first.profile,flow.defaults?.[first.host])))))
+      .child(div().min_h(0).flex_1().child(auto ?
+        div().p(14).text_color(t.muted).child('Keep the Mission Control tab open. Pause Auto to review or edit a handoff. A blocked agent still needs your input in its terminal.') :
+        Textarea.new(this.output).size_full().p(11).rounded(8).bg(t.background).border_1().border_color(t.input).text_color(t.foreground)))
       .child(text(next ? 'Up next: ' + next.map(s => hosts[s.host].title + ' · ' + roleName(s)).join('  /  ') : 'Final stage · Review the results above.', t.accent))
       .child(row().child(slot(text('Archiving does not close running terminals.', t.muted, 11.5)))
         .when(!flow.closed, e => e.child(button('archive', this.confirm ? 'Confirm archive' : 'Archive', () => {
           if (this.busy) return;
           if (!this.confirm) { this.confirm = true; return; }
-          this.saveRun({ ...flow, closed:true }); this.load(recipes[0]);
-        })).when(Boolean(next), el => el.child(button('advance','Approve and continue', cx => this.launch(cx, flow), true, 'Send the original task and edited report to the next stage')))));
+          saveRun({ ...flow, closed:true }); this.load(recipes[0]);
+        })).when(Boolean(next && !auto && !flow.finished), el => el.child(button('advance',groups[idx]?'Approve and continue':'Approve next cycle', cx => this.launch(cx, flow), true, 'Send the original task and edited report to the next stage')))));
   }
-  render() {
-    const t = theme(), current = history().find(x => x.id === this.current);
+  render(cx) {
+    const intent=shared('octopus.inspect');
+    if (intent && intent.origin===props()?.overlay && !checking() && !this.busy) {
+      setShared('octopus.inspect',null);
+      this.inspect(cx,intent);
+    }
+    const t = theme(), current = runById(this.current);
     return row().size_full().gap(0).bg(t.popover).text_color(t.foreground).text_size(12).child(this.sidebar())
       .child(v_flex().h_full().flex_1().min_w(0).p(18).gap(12)
         .child(row().child(slot(div().font_semibold().text_size(19).child('Octopus')))
-          .child(button('overview','Overview',()=>this.overview(),false,'Watch agents, team structure and flow stages'))
+          .child(button('overview',current?'Overview':'Preview',()=>this.overview(),false,'Inspect this team or flow without leaving the editor'))
+          .child(button('deck','Mission Control  ↗',()=>{
+            if (this.busy) return;
+            this.deck(this.current);
+            closeOverlay(props().overlay);
+          },false,'Open the live graph in a tab. Save any draft first.'))
           .child(button('close','Close', () => closeOverlay(props().overlay))))
         .child(div().flex_1().min_h(0).child(this.roleEditor ? this.roleEditor.render() : this.picker ? this.modelPanel() : this.profile ? this.profile.render() : this.syncPage ? this.syncPanel() : current ? this.monitor(current) : this.editor()))
-        .child(text(this.message || (this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? t.accent : t.muted, 11.5).tooltip(this.message || '')));
+        .child(text(current?.finished && !this.collected ? 'Complete · Collect reports to read the final results.' : this.message || (this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? t.accent : t.muted, 11.5).tooltip(this.message || '')));
   }
 }

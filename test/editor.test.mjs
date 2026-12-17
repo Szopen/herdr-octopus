@@ -44,9 +44,9 @@ export const setShared = (key, value) => { world.shared.set(key, structuredClone
 export const exec = (...args) => world.exec(...args);
 export const knownAgents = async () => world.known;
 export const focused = () => null, spaces = () => world.spaces, terminals = () => world.terminals, machines = () => world.machines;
-export const agents = () => world.agents, panes = () => [], props = () => ({ overlay: 'overlay' });
+export const agents = () => world.agents, panes = () => world.panes || [], props = () => world.props || ({ overlay: 'overlay' });
 export const closeOverlay = () => {}, openOverlay = () => {}, run = (name, args) => { world.runs.push([name, args]); };
-export const readTextFile = async () => null, pickFolder = async () => null;`,
+export const readTextFile = async file => world.read?.(file) ?? null, pickFolder = async () => null;`,
 };
 
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'octopus editor ')));
@@ -79,6 +79,7 @@ const { world } = await import(pathToFileURL(join(dir,'node_modules','herdr','in
 const { hosts } = await load(octopus,'hosts.js');
 const { roles } = await load(octopus,'roles.js');
 const { step } = await load(octopus,'flow.js');
+const { startController, pauseRun, runById } = await load(octopus,'runner.js');
 const models = await load(octopus,'models.js');
 const profiles = await load(octopus,'profiles.js');
 const { ModelPicker } = await load(octopus,'model-picker.js');
@@ -370,4 +371,204 @@ test('a launch note is in the message after a stage starts and stays on its job 
     workshop.showRun(world.shared.get('octopus.history')[0]);
     assert.equal(render(workshop).texts.filter(text => text === note).length,4);
   } finally { hosts[0].mcp = false; world.shared = new Map(); }
+});
+
+function flowFixture(t) {
+  const original = {...world};
+  const reports = new Map(), launches = [];
+  Object.assign(world,{shared:new Map(),runs:[],terminals:[],read:file=>reports.get(file.split('/').pop().slice(0,-5))});
+  world.exec = runtime((bin, argv) => {
+    assert.equal(bin,'hc');
+    assert.equal(argv[0],'run');
+    launches.push(argv.at(-1));
+    const address='t'+launches.length;
+    world.terminals.push({name:argv[argv.indexOf('--name')+1],address,state:'live',status:'done'});
+    return reply({address,state:'live'});
+  });
+  const editor = new Workshop();
+  editor.init({},cx);
+  editor.load({name:'Review',host:0,steps:[step(0,'plan'),step(0,'reviewer','Check',true),step(0,'test')]});
+  editor.dirs[0].set_value(dir);
+  editor.task.set_value('Review the release.');
+  let timer;
+  const controller=startController({timer:{every(_,cb) { timer=()=>cb(cx); }}});
+  t.after(()=>{controller.stop();editor.close();Object.assign(world,original);world.read=original.read;world.props=original.props;});
+  const current=()=>runById(editor.current);
+  const report=(i,text,extra={})=>{
+    const job=current().rounds.at(-1)[i].id;
+    reports.set(job,JSON.stringify({job,text,...extra}));
+  };
+  return {editor,launches,current,report,timer,advance:async()=>{timer();await settle();}};
+}
+
+test('manual remains the default, including old recipes; Loop without Auto requires reviewed text',async t=>{
+  const {editor,launches,advance,current,report}=flowFixture(t);
+  assert.equal(editor.config().autoAdvance,false);
+  assert.equal(editor.config().loop,false);
+  await click(editor,'loop',true);
+  editor.cycles.set_value('1');
+  assert.throws(()=>editor.config(),/cycles/);
+  editor.cycles.set_value('');
+  await click(editor,'save');
+  editor.load(world.shared.get('octopus.recipes')[0]);
+  assert.deepEqual([editor.loop,editor.autoAdvance,editor.cycles.value()],[true,false,'']);
+  editor.task.set_value('Review the release.');
+  await click(editor,'run');
+  report(0,'One'); report(1,'Two');
+  await advance();
+  await click(editor,'advance');
+  assert.equal(launches.length,2);
+  await click(editor,'read');
+  editor.output.set_value('Edited handoff');
+  await click(editor,'advance');
+  assert.match(launches[2],/Approved handoff.*\nEdited handoff$/);
+  report(0,'Final');
+  await advance();
+  assert.equal(current().cycle,1);
+  await click(editor,'read');
+  await click(editor,'advance');
+  assert.equal(current().cycle,2);
+  assert.equal(current().rounds.length,1);
+  assert.match(launches[3],/Final$/);
+  await click(editor,'stop-loop');
+  assert.equal(current().loop,false);
+});
+
+test('Auto joins final reports only, loops to fresh jobs and stops at the requested cycle',async t=>{
+  const {editor,launches,current,report,advance,timer}=flowFixture(t);
+  await click(editor,'auto-advance',true);
+  await click(editor,'loop',true); editor.cycles.set_value('2');
+  await click(editor,'run');
+  assert.equal(world.runs.at(-1)[1].mod,'octopus-overview');
+  const first=current().rounds[0][0].id;
+  report(0,'Planner');
+  await advance();
+  report(1,'Draft',{provisional:true});
+  await advance();
+  report(1,'Reviewer');
+  world.terminals[1].status='blocked';
+  await advance();
+  assert.equal(launches.length,2);
+  world.terminals[1].status='idle';
+  timer();timer();await settle();
+  assert.equal(launches.length,3);
+  assert.match(launches[2],/Automatic handoff \(not reviewed by a person\):[\s\S]*Planner[\s\S]*Reviewer$/);
+  report(0,'Cycle one done');
+  await advance();
+  assert.equal(current().cycle,2);
+  assert.notEqual(current().rounds[0][0].id,first);
+  assert.ok(launches.slice(3).every(x=>x.endsWith('Cycle one done')));
+  report(0,'Again'); report(1,'Ready');
+  await advance(); report(0,'All done');
+  await advance(); await advance();
+  assert.equal(launches.length,6);
+  assert.equal(current().finished,true);
+  await click(editor,'read');
+  assert.match(editor.output.value(),/All done$/);
+});
+
+test('Pause invalidates pending Auto reads; bad job reports pause without dispatch, archive prevents resume',async t=>{
+  const {editor,current,report,launches,timer,advance}=flowFixture(t);
+  await click(editor,'auto-advance',true);
+  await click(editor,'run');
+  report(0,'Ready'); report(1,'Reviewed');
+  const read=world.read;
+  let release;
+  const wait=new Promise(resolve=>{release=resolve;});
+  world.read=async file=>{await wait;return read(file);};
+  timer();await tick();pauseRun(current().id);release();await settle();
+  assert.equal(launches.length,2);
+  report(0,'Wrong',{job:'someoneelse'});
+  await click(editor,'pause-auto');
+  await advance();
+  assert.equal(current().paused,true);
+  assert.match(current().issue,/invalid report/);
+  report(0,'Ready');
+  await click(editor,'pause-auto');
+  await click(editor,'archive');await click(editor,'archive');
+  await advance();
+  assert.equal(launches.length,2);
+});
+
+test('Mission Control edits only the queued profile, pauses Auto and sends assigned skills on resume',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  await click(editor,'auto-advance',true);
+  await click(editor,'run'); report(0,'Plan');report(1,'Checked');
+  const flow=current();
+  world.props={overlay:'edit',inspect:{flowId:flow.id,stepIndex:2,skills:true}};
+  const edit=new Workshop(); edit.init({},cx); await settle();
+  assert.equal(edit.profile.page,1);
+  await click(edit,'skill-'+skills[0].id,true);
+  await click(edit,'save-profile');
+  assert.equal(current().paused,true);
+  assert.deepEqual(current().steps[2].profile.skills,[skills[0].id]);
+  assert.deepEqual(current().rounds,flow.rounds);
+  await advance();
+  assert.equal(current().rounds.length,1);
+  const exec=world.exec;let spec;
+  world.exec=(bin,argv)=>{if(argv.includes('prepare')) spec=JSON.parse(argv.at(-1));return exec(bin,argv);};
+  await click(edit,'pause-auto'); await advance();
+  assert.deepEqual(spec.skills.ids,[skills[0].id]);
+  edit.close();
+});
+
+test('Team Skills shortcut and preview edit target a single project member',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'team-mode');
+  await click(editor,'skills-developer');
+  await click(editor,'skill-'+skills[0].id,true);
+  await click(editor,'save-profile');
+  const key=profiles.projectKey(0,dir);
+  const saved=()=>world.shared.get('octopus.profiles')[key];
+  assert.deepEqual(Object.keys(saved()),['developer']);
+  assert.deepEqual(saved().developer.skills,[skills[0].id]);
+  world.shared.set('octopus.inspect',{origin:'overlay',role:'developer',skills:true});
+  editor.render(cx);await settle();
+  assert.equal(editor.profile.page,1);
+  await click(editor,'remove-skill-'+skills[0].id);
+  await click(editor,'save-profile');
+  assert.deepEqual(saved().developer.skills,[]);
+});
+
+test('wand fills just the task, allows undo and rejects a late result after typing',async t=>{
+  const {editor}=flowFixture(t);
+  const original=editor.task.value(), note=editor.lines[1].note.value();
+  let finish;
+  world.exec=(bin,argv)=>new Promise(resolve=>{
+    const request=JSON.parse(argv.at(-1));
+    assert.equal(request.text,original);
+    assert.equal(request.model,'lab/fast');
+    assert.equal(request.kind,'task');
+    finish=()=>resolve(reply({text:'Review the release for regressions.'}));
+  });
+  await click(editor,'task',null,tick);
+  finish(); await settle();
+  assert.equal(editor.task.value(),'Review the release for regressions.');
+  assert.equal(editor.lines[1].note.value(),note);
+  await click(editor,'task');
+  assert.equal(editor.task.value(),original);
+  await click(editor,'task',null,tick);
+  editor.task.set_value('My newer text');
+  finish(); await settle();
+  assert.equal(editor.task.value(),'My newer text');
+});
+
+test('two deck tabs cannot dispatch the same stage twice; a failed launch stops Auto',async t=>{
+  const {editor,report,current,launches,timer,advance}=flowFixture(t);
+  await click(editor,'auto-advance',true);await click(editor,'run');
+  report(0,'Plan');report(1,'Checked');
+  let second;
+  const controller=startController({timer:{every(_,cb){second=()=>cb(cx);}}});
+  t.after(()=>controller.stop());
+  const exec=world.exec;
+  world.exec=async(bin,argv)=>{
+    const result=await exec(bin,argv);
+    return bin==='hc'?{code:1,stderr:'Target unavailable'}:result;
+  };
+  timer();second();await settle();
+  assert.equal(launches.length,3);
+  assert.equal(current().paused,true);
+  assert.match(current().rounds[1][0].error,/Target unavailable/);
+  await advance();
+  assert.equal(launches.length,3);
 });

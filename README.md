@@ -13,7 +13,8 @@ Run a team of coding agents from [Herdr Desktop](https://herdr.dev/): [Oh My Pi]
 | What you want to do | Choose | Where work runs |
 | --- | --- | --- |
 | Let a manager split a goal and ask for revisions | **Team** | Up to eight agents on one local or remote computer |
-| Repeat a procedure with a human check between stages | **Staged flow** | One selected computer for every step |
+| Review each handoff or advance on final reports | **Staged flow** → manual or **Auto** | One selected computer for every step |
+| Repeat the procedure with feedback from the last stage | **Loop** with manual review or **Auto** | Single machine or distributed |
 | Run independent reviews on different computers | **Staged flow → Distributed** | Only the computers assigned to steps |
 | Keep working files available on other machines | **Project sync** | Optional, separate from where agents run |
 
@@ -91,28 +92,43 @@ The manager’s `team` tool can only address the selected peers on this machine.
 
 **Already saved a flow?** Select one machine, then **Use flow as team** and confirm. This replaces the project roster and the matching profiles, copies step notes into the role instructions, and enables the manager’s `team` tool. It starts no agents and leaves the staged flow intact. Use 2–8 distinct project roles including Agent Manager; the text-only Second Opinion is not a project role. Choose **Staged flow** when you want to review each handoff yourself.
 
-### Watch agents in Overview
+### Mission Control
 
-Click **Overview** in the editor, run monitor or Fleet, or press **Ctrl+Shift+H**. **Live overview** shows agents on configured machines, including independent sessions. A spinning ring means **Working**; **Needs input** means the agent is waiting for you. Select a live card to open its terminal. Hover for the step instructions, error or current terminal title.
+Choose **Mission Control** in Octopus to open the graph in a regular Herdr tab. You can switch to another tab while it monitors your runs. Use **Preview** to inspect an unsaved team or flow without leaving the editor. **Ctrl+Shift+H** still opens the overlay.
+
+Select a card to inspect its status, focus or peek at a live terminal, or edit an Octopus profile and its skills. A spinning ring means **Working**; **Needs input** means the agent is waiting for you. Independent terminals have no Octopus profile. A team edit applies to new sessions; choose **+ New team** to use it immediately without interrupting the old one. Editing an upcoming step pauses Auto. Save the change and resume in the run monitor. A step with no remaining launches opens a copy for a future run. No edit changes a running agent’s permissions.
 
 - **Flows** shows a run from left to right. Parallel branches meet before the next stage. Queued steps have dashed outlines. Opening Overview from a run selects that run; the editor also offers **Flow preview** without starting any agents.
 - **Teams** connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
-- **Back** returns to the underlying panel. Status comes from Herdr, not a timer or a model call. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
+- **Back** returns to the underlying panel in overlay mode. Status comes from Herdr. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
 
 ### Customize the team
 
 - **Edit team → Storyteller → + Add → Save roster** adds a fifth agent responsible for the story, character voices, dialogue, quest text and localization. Remove Designer first if you want four people instead. Storyteller is editable; it starts with edit and write tools subject to approval, without shell access.
 - **Agent types → + Create role** lets you name a role, define its responsibilities and choose read-only or approval-gated editing tools. Teams can contain 1–8 distinct roles. Custom roles are available across projects. Saved flows keep their own copy.
 - **Click a member card** to set its agent, instructions, initial message, skill selection, tool allowlist, approval policy, exact model and reasoning level. A blank initial message leaves the teammate waiting for a task. The team launcher asks for confirmation before sending initial messages.
+- **Skills** on a member or flow step opens the selected machine’s skill picker. Search the project and installed skills, or opt into **Skill Hub** to assign skills from `~/.skills-manager/skills` without enabling them globally. **Selected only** is available on OMP. **Discovery** adds your selections to the agent’s normal discovery. Second Opinion stays text-only.
 - **Click a step’s role** to replace it or create a type. Check the step instructions: changing roles preserves the instructions and resets its profile. Click the model beside the role to customize only that step. Team profiles do not leak into flows.
 - **Agent and model priority:** agent override → project default → machine default. The agent and its model are chosen together. The picker queries the selected machine’s catalog for that agent. An unavailable model or unsupported reasoning level stops the launch rather than silently selecting another model.
 - **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in that agent on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. In parallel flow stages OMP exposes only MCP tools declared read-only. Claude Code cannot filter them, so its parallel steps run without your MCP servers; the message line and the run monitor say so when that happens. The agent’s approvals and server permissions still apply.
+
+### Draft text with the wand
+
+Write a few words, then click the wand beside a team goal, task, step, role description, instructions, initial message or collected handoff. It sends the field text to the indicated machine and model to expand it in the original language. Review the result before saving or sending. The wand does not launch a team or advance a stage. Provider charges may apply; keep secrets out of these fields. OMP requires 19.2 or newer. Claude Code requires 2.1.286 or newer and credentials usable in bare mode, such as `ANTHROPIC_API_KEY`; a subscription login alone is insufficient.
 
 ## Distributed flows
 
 **Try a four-step flow without a repository.** Choose **Brainstorm**, enter a task and click **Check setup**. This checks availability without prompting a model. **Start first stage** launches three independent Second Opinion agents. They use the supplied text, not your project files. When they finish, **Collect reports**, edit the handoff, then **Approve and continue**. The fourth agent receives the task and your reviewed handoff. Model calls use your own provider account and may incur charges.
 
 **Choose the computers.** To run all four steps on a remote, select that computer above the project path. For a split run, select **Distributed**, then click the machine on each row. A project-aware agent reads its own checkout. A handoff transfers a report, not source files or uncommitted changes.
+
+### Auto and Loop
+
+Both options are off by default and saved with the flow.
+
+- **Auto** opens Mission Control and sends each stage’s final reports to the next stage without human review. Keep that tab open; switching tabs is fine. Missing or interim reports do not advance the flow. Tool approvals still happen in the agent terminal. If a launch fails or a report is invalid, inspect the run before resuming.
+- **Pause Auto** to collect and edit a handoff, then **Approve and continue** to send your edits. **Resume Auto** uses the original reports instead. Closing the tab suspends monitoring; reopening it can resume automatic runs. Pause or archive before closing if you do not want this.
+- **Loop** sends the last stage’s report back to stage one with the original task. Set a total of 2–999 cycles (default 3), or clear the limit to repeat until stopped. Without Auto you approve each handoff, including the next cycle. **Stop loop** finishes the current cycle without repeating. Each cycle opens fresh terminals and can incur further charges. Archiving stops future launches, not running agents.
 
 ### Build a reusable flow
 

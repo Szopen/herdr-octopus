@@ -3,6 +3,9 @@ import { v_flex, TextareaState } from 'gpui-base';
 import { shared, setShared, theme } from 'herdr';
 import { button, field, input, label, row, slot, text } from './ui.js';
 import { asMember, defaultTeam, initialTypes, presets, roleDraft, roster } from './roster.js';
+import { hosts } from './hosts.js';
+import { defaultModel } from './models.js';
+import { Wand } from './wand.js';
 
 export const types = () => shared('octopus.types') ?? initialTypes;
 export const teams = () => shared('octopus.teams') ?? {};
@@ -13,10 +16,12 @@ export class RoleEditor {
     this.ids=key ? [...(teams()[key] || defaultTeam)] : [];
     this.name=input('','e.g. Sound Designer');
     this.brief=TextareaState.new({rows:7,placeholder:'Responsibilities, permissions, resources, and expected deliverables…'});
+    this.wand=new Wand();
     this.message='';
   }
-  close() { this.name.release(); this.brief.release(); }
+  close() { this.wand.close(); this.name.release(); this.brief.release(); }
   edit(type) {
+    this.wand.close();
     this.draft=type || {id:'r'+Math.floor(Math.random()*0x10000000000).toString(16).padStart(10,'0'),title:'',brief:'',access:'read'};
     this.name.set_value(this.draft.title); this.brief.set_value(this.draft.brief);
     this.access=this.draft.access; this.confirm=null; this.message='';
@@ -28,6 +33,7 @@ export class RoleEditor {
       const fresh=!this.draft.title;
       if (fresh && list.some(t=>t.id===type.id)) throw new Error('This role ID is already in use. Create the role again.');
       setShared('octopus.types',[type,...list.filter(t=>t.id!==type.id)]);
+      this.wand.close();
       this.draft=null;
       if (fresh && this.line) { this.choose(asMember(type)); return; }
       if (fresh && this.key) {
@@ -47,6 +53,7 @@ export class RoleEditor {
     if (Object.values(teams()).some(ids=>ids.includes(id))) {this.message='Remove this role from all saved rosters before deleting it.';return;}
     if (this.confirm!==id) {this.confirm=id;this.message='Remove this role from the library? Saved flows keep their own copies.';return;}
     setShared('octopus.types',types().filter(t=>t.id!==id));
+    this.wand.close();
     this.ids=this.ids.filter(x=>x!==id);this.draft=null;this.confirm=null;this.message='Role removed.';
   }
   choose(m) {
@@ -73,17 +80,19 @@ export class RoleEditor {
     } catch(e) {this.message=e.message;}
   }
   form() {
-    const t=theme(), existing=Boolean(this.draft.title);
+    const t=theme(), existing=Boolean(this.draft.title), local=hosts[0];
     return v_flex().size_full().gap(10)
       .child(text(existing?'Edit custom role':'New custom role',t.foreground,17).font_semibold())
       .child(label('ROLE NAME')).child(field(this.name,34))
-      .child(label('RESPONSIBILITIES  /  PREPENDED TO ROLE INSTRUCTIONS')).child(field(this.brief,170,true))
+      .child(row().child(slot(label('RESPONSIBILITIES  /  PREPENDED TO ROLE INSTRUCTIONS')))
+        .child(this.wand.button('wand-role',this.brief,'role',1800,local,defaultModel(local))))
+      .child(field(this.brief,170,true))
       .child(row().child(label('DEFAULT TOOLS')).child(button('readonly','Read and advise',()=>{this.access='read';},this.access==='read'))
         .child(button('writing','Edit with approval',()=>{this.access='write';},this.access==='write')))
       .child(div().text_color(t.muted).child('Custom roles are available in every project. Customize the model, skills, initial message, and tools in each agent’s profile. Editing a role does not change saved flow copies or profile permissions.'))
       .child(div().flex_1()).child(text(this.message,t.blocked).tooltip(this.message))
       .child(row().when(existing,e=>e.child(button('remove-type',this.confirm===this.draft.id?'Confirm removal':'Remove role',()=>this.remove())))
-        .child(slot(div())).child(button('back-types','Cancel',()=>{this.draft=null;this.confirm=null;this.message='';}))
+        .child(slot(div())).child(button('back-types','Cancel',()=>{this.wand.close();this.draft=null;this.confirm=null;this.message='';}))
         .child(button('save-type',existing?'Save role':this.line?'Create and select':'Create role',()=>this.save(),true)));
   }
   item(m) {

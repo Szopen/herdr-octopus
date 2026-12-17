@@ -1,8 +1,9 @@
 {
   "place": "none",
-  "title": "Octopus Overview",
+  "title": "Mission Control",
   "overlay": { "width": 1060, "height": 680 },
   "palette": [
-    { "title": "Octopus: Overview", "command": "mod.open", "args": {"name": "octopus-overview"}, "group": "Octopus", "words": "agents flowchart graph monitor progress status teams" }
+    { "title": "Octopus: Overview", "command": "mod.open", "args": {"name": "octopus-overview"}, "group": "Octopus", "words": "agents flowchart graph monitor progress status teams" },
+    { "title": "Octopus: Open Mission Control tab", "command": "tab.new", "args": {"name": "Mission Control", "mod": "octopus-overview"}, "group": "Octopus", "words": "deck pin agents flowchart graph monitor progress status teams" }
   ]
 }

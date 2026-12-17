@@ -9,11 +9,11 @@ import { roleIds, roles } from './runtime/roles.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs',
-  'roles.mjs', 'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs'];
+  'roles.mjs', 'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {
   octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js',
-    'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'stages.js', 'sync.js'],
+    'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'stages.js', 'sync.js', 'runner.js', 'wand.js'],
   'octopus-fleet': ['mod.json', 'main.js'],
   'octopus-overview': ['mod.json', 'main.js', 'graph.js', 'spinner.svg'],
 };
@@ -415,12 +415,12 @@ export function makePlan(host, data, appHome, options) {
       directories.push(dir);
       for (const file of entries) add(`${dir}/${file}`, `mods/${mod}/${file}`);
       // Herdr gives each mod its own import root.
-      if (mod === 'octopus-overview') for (const file of ['ui.js','roster.js','stages.js','models.js']) {
+      if (mod === 'octopus-overview') for (const file of ['ui.js','roster.js','stages.js','models.js','runner.js','flow.js','profiles.js']) {
         add(`${dir}/${file}`, `mods/${mod}/${file}`, repoFile(`mods/octopus/${file}`));
       }
       add(`${dir}/hosts.js`, `mods/${mod}/hosts.js`, hostsJS);
       add(`${dir}/agents.js`, `mods/${mod}/agents.js`, repoFile('runtime/agents/meta.mjs'));
-      if (mod === 'octopus') add(`${dir}/roles.js`, `mods/${mod}/roles.js`, repoFile('runtime/roles.mjs'));
+      if (mod !== 'octopus-fleet') add(`${dir}/roles.js`, `mods/${mod}/roles.js`, repoFile('runtime/roles.mjs'));
     }
     if (options.automations) for (const file of automations) {
       const key = `automations/${file}`;

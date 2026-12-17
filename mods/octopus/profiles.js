@@ -19,8 +19,10 @@ export async function baseProfile(h, role, team, readTextFile, type) {
   const tools = [...roles[role].tools, ...(team && role === 'manager' ? ['team'] : [])];
   return {system:roles[role].system, first:'', agent:'', model:'', effort:'', approval:'write', tools, mode:role === 'opinion' ? 'none' : 'auto', skills:[]};
 }
-export async function catalog(h, cwd, exec) {
-  return callRuntime(h, cwd, exec, ['skills']);
+export const hubSkill = id => id.startsWith('~/.skills-manager/skills/');
+export const skillName = id => id.slice(id.lastIndexOf('/')+1);
+export async function catalog(h, cwd, exec, { hub = false, assigned = [] } = {}) {
+  return callRuntime(h, cwd, exec, ['skills', ...(hub ? ['--hub'] : []), ...(assigned.length ? ['--assigned',JSON.stringify(assigned)] : [])]);
 }
 // The skills a launch sends. Before agents existed the editor kept the list when "Automatic" was
 // chosen and the launch ignored it, so a profile without an agent field sends only a "pick" list.
@@ -46,14 +48,23 @@ export function validateProfile(p, role, team, agent = p.agent || 'omp', h = nul
   if (!['auto','none','pick'].includes(p.mode) || (role === 'opinion' && p.mode !== 'none')) throw new Error('Invalid skill setting for this role.');
   if (!a.skills.includes(p.mode)) throw new Error(`${a.title} cannot load only selected skills. Use discovery or switch skills off.`);
   const skills = chosenSkills(p);
-  if ((p.mode === 'pick' && !skills.length) || (skills.length && !p.tools.includes('read'))) throw new Error('Select at least one skill and allow the read tool.');
+  if (p.mode === 'pick' && !skills.length) throw new Error('Assign at least one skill or switch skills off.');
+  if (skills.length && !p.tools.includes('read')) throw new Error('To load assigned skills, allow the read tool on the Tools page.');
+  if (a.skillsByName && skills.length > 1) {
+    const names = new Set();
+    for (const skill of skills) {
+      const name = skillName(skill), key = name.toLowerCase();
+      if (names.has(key)) throw new Error(`Two selected skills are both named ${name}.`);
+      names.add(key);
+    }
+  }
 }
 export const approvalNames = {write:'Writes and custom tools', 'always-ask':'Every tool'};
 export const modeNames = {auto:'Discovery', pick:'Selected only', none:'Off'};
 // The editor's working copy; the stored profile is never changed. Before agents existed the editor kept a
 // skill list that the launch ignored (see chosenSkills). Saving writes agent '', which would send it.
 export function openProfile(p) {
-  const ignored = p.agent === undefined && p.mode !== 'pick';
+  const ignored = p.mode === 'none' || (p.agent === undefined && p.mode !== 'pick');
   return {...p, tools:[...(p.tools || [])], skills:ignored ? [] : [...(p.skills || [])]};
 }
 // What the editor shows for an agent: the working copy fitted to it, never weakened. A tool the agent lacks

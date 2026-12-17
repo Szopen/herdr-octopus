@@ -580,7 +580,7 @@ test('openTeam starts a mixed team with hc run, the manager with a goal last', a
   assert.deepEqual(asked,[['developer']]);
   const layout = JSON.stringify(members.map(m=>[m.key,m.title]));
   const expected = (i,agent) => ({'herdr.space':'sp'+team,'herdr.tab':'t'+team+i,'octopus.team':team,'octopus.role':members[i].key,'octopus.roster':layout,
-    'octopus.agent':agent,'octopus.session':'s'+team+i+launch,where:members[i].title,...(i ? {} : {'octopus.dispatch':'on'})});
+    'octopus.project':dir.replaceAll('\\','/'),'octopus.agent':agent,'octopus.session':'s'+team+i+launch,where:members[i].title,...(i ? {} : {'octopus.dispatch':'on'})});
   // The manager must not dispatch its goal before its peers exist.
   assert.deepEqual(runs.map(labels),[expected(1,'claude'),expected(2,'claude'),expected(0,'omp')]);
   for (const r of runs) assert.deepEqual([r[0],r[r.indexOf('--cwd')+1],r.includes('--on')],['run',dir,false]);

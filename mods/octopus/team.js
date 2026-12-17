@@ -44,6 +44,7 @@ export async function teamArgs(host, cwd, id, member, profile, exec, project, me
   return ['run','--bg','--json','--no-parent','--cwd',cwd, ...(h.on ? ['--on',h.on] : []), '--name',member.key + '-' + id,
     '--label', 'herdr.space=sp' + id, '--label', 'herdr.tab=t' + id + index,
     '--label','octopus.team=' + id, '--label','octopus.role=' + member.key, '--label','octopus.roster='+signature(members),
+    '--label','octopus.project=' + cwd,
     '--label','octopus.agent=' + command.agent, '--label','octopus.session=' + command.session, '--label','where=' + member.title,
     ...(member.role==='manager' ? ['--label','octopus.dispatch='+(canDelegate(members,{manager:profile})?'on':'off')] : []),
     '--', ...command.argv, ...(task.length ? [...command.promptArgs, task.join('\n\n')] : [])];

@@ -88,7 +88,9 @@ Only use trusted programs. External agents use their own permissions, skills, ho
 
 ![A seven-agent team on the studio computer, with one manager connected directly to six specialists](team.png)
 
-Workshop keeps separate libraries for **Agents**, **Flows** and **Pipelines**. Switching tabs keeps your draft in each tab until you close Workshop. Save a flow or pipeline before closing to reuse it later.
+Workshop opens as a full Herdr tab. The palette and shortcut return to an open Workshop. Under **Agents**, choose **+ Create agent** to define a role or **Agent types** to browse existing ones. Role, team, profile and CLI editors use the full page. Switch to Mission Control or another tab without closing your draft.
+
+Workshop keeps separate libraries for **Agents**, **Flows** and **Pipelines**. Switching sections keeps your draft in each until you close Workshop. Save a flow or pipeline before closing to reuse it later.
 
 **Let the manager coordinate.** Select **Agents**, one machine and a project folder. Add the roles you need under **Edit team**. Enter one goal and click **Send to Manager**, or leave it blank and click **Open team** to work in tabs. Only the manager gets the goal. The manager can give different assignments to any or all teammates at once, skip roles, wait for a dependency and ask for revisions. The order of cards is not an execution order. Tool approvals still happen in the relevant terminal.
 
@@ -126,6 +128,8 @@ Select a card to inspect its status, focus or peek at a live terminal, or edit a
 - **MCP access:** choose **Tools → MCP access → On** for one role, or add `--mcp` to the install command to enable it by default on every configured host. **Off** overrides that default. Octopus uses the servers already configured in that agent on the target computer. It does not copy server credentials. MCP tools may read, change or transmit data even for a role without file editing tools. Only enable trusted servers. In parallel flow stages OMP exposes only MCP tools declared read-only. Claude Code cannot filter them, so its parallel steps run without your MCP servers; the message line and the run monitor say so when that happens. The agent’s approvals and server permissions still apply.
 
 ### Draft text with the wand
+
+For Codex, AGY and custom CLI steps, click the wand next to the description in the flow or under **Step instructions** in the editor. The project’s writing model expands the text in place without running the CLI. Click the undo arrow to restore the original.
 
 Write a few words, then click the wand beside a team goal, task, step, role description, instructions, initial message or collected handoff. It sends the field text to the indicated machine and model to expand it in the original language. Review the result before saving or sending. The wand does not launch a team or advance a stage. Provider charges may apply; keep secrets out of these fields. OMP requires 19.2 or newer. Claude Code requires 2.1.286 or newer and credentials usable in bare mode, such as `ANTHROPIC_API_KEY`; a subscription login alone is insufficient.
 

@@ -86,15 +86,15 @@ export class RoleEditor {
   form() {
     const t=theme(), existing=Boolean(this.draft.title), local=hosts[0];
     return v_flex().size_full().gap(10)
-      .child(text(existing?'Edit custom role':'New custom role',t.foreground,17).font_semibold())
+      .child(text(existing?'Edit agent type':'Create agent',t.foreground,20).font_semibold())
       .child(label('ROLE NAME')).child(field(this.name,34))
       .child(row().child(slot(label('RESPONSIBILITIES  /  PREPENDED TO ROLE INSTRUCTIONS')))
         .child(this.wand.button('wand-role',this.brief,'role',1800,local,defaultModel(local))))
-      .child(field(this.brief,170,true))
+      .child(div().flex_1().min_h(0).child(field(this.brief,170,true).h_full()))
       .child(row().child(label('DEFAULT TOOLS')).child(button('readonly','Read and advise',()=>{this.access='read';},this.access==='read'))
         .child(button('writing','Edit with approval',()=>{this.access='write';},this.access==='write')))
       .child(div().text_color(t.muted).child('Custom roles are available in every project. Customize the model, skills, initial message, and tools in each agent’s profile. Editing a role does not change saved flow copies or profile permissions.'))
-      .child(div().flex_1()).child(text(this.message,t.blocked).tooltip(this.message))
+      .when(Boolean(this.message),el=>el.child(text(this.message,t.blocked).tooltip(this.message)))
       .child(row().when(existing,e=>e.child(button('remove-type',this.confirm===this.draft.id?'Confirm removal':'Remove role',()=>this.remove())))
         .child(slot(div())).child(button('back-types','Cancel',()=>{this.wand.close();this.draft=null;this.confirm=null;this.message='';}))
         .child(button('save-type',existing?'Save role':this.line?'Create and select':'Create role',()=>this.save(),true)));

@@ -1,6 +1,16 @@
 import { div } from 'gpui-kit';
 import { h_flex, Input, InputState, Textarea, Checkbox } from 'gpui-base';
-import { theme } from 'herdr';
+import { focused, panes, run, setShared, theme } from 'herdr';
+import { uid } from './runner.js';
+
+// Pane props survive a restart. Consume navigation once, never replay a launch or pause a run on restore.
+export function openWorkshop(intent, fleet) {
+  const existing=panes().find(p=>p.mod==='octopus');
+  if (existing && !intent && !fleet) return run('pane.focus',{pane:existing.pane});
+  const ticket=uid();
+  setShared('octopus.workshopRequest',{ticket,intent,fleet,cwd:focused()?.cwd});
+  run('tab.new',{name:'Octopus Workshop',mod:'octopus',props:{ticket}});
+}
 
 export const row = () => h_flex().gap(7).items_center();
 export const text = (s, color, size = 12) => div().text_size(size).text_color(color).truncate().child(s);

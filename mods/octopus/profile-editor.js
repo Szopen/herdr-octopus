@@ -101,10 +101,10 @@ export class ProfileEditor {
         .child(button('pick-model',choiceTitle(choice)+'   ›',cx=>this.openModel(cx),false,'Choose the agent, model and reasoning level')))
       .child(row().child(slot(label(this.type?'ADDITIONAL INSTRUCTIONS  /  AFTER ROLE RESPONSIBILITIES':'ROLE INSTRUCTIONS  /  ADDED TO SYSTEM PROMPT')
         .tooltip(this.type?.brief || 'Role instructions'))).child(this.wand.button('wand-instructions',this.system,'instructions',6000,this.h,choice)))
-      .child(field(this.system,163,true))
+      .child(div().flex_1().min_h(0).child(field(this.system,163,true).h_full()))
       .child(row().child(slot(label(this.team ? 'INITIAL MESSAGE  /  SENT WHEN THE AGENT OPENS' : 'INITIAL MESSAGE  /  SENT WITH THE FLOW TASK')))
         .child(this.wand.button('wand-initial',this.first,'initial',3000,this.h,choice)))
-      .child(field(this.first,96,true));
+      .child(field(this.first,130,true));
   }
   unassign(id) {
     const p=this.p;

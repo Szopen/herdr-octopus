@@ -60,10 +60,11 @@ export class CliEditor {
       .when(this.models.length>0,el=>el.child(row().id('cli-model-list').h(38).overflow_x_scrollbar().children(this.models.map((id,i)=>
         button('cli-model'+i,id,()=>{this.args.set_value(JSON.stringify(['--model',id,...imageAgent.args]));this.models=[];this.message='';})))))
       .child(label('ARGUMENTS  /  JSON ARRAY · ONE "{prompt}" ELEMENT · NO SHELL OR SECRETS'))
-      .child(field(this.args,32)).child(label('INSTRUCTIONS')).child(field(this.instructions,78,true))
-      .when(!role,el=>el.child(label('TASK')).child(field(this.task,80,true)))
+      .child(field(this.args,32)).child(label('INSTRUCTIONS'))
+      .child(div().flex_1().min_h(0).child(field(this.instructions,78,true).h_full()))
+      .when(!role,el=>el.child(label('TASK')).child(div().flex_1().min_h(0).child(field(this.task,80,true).h_full())))
       .when(Boolean(role),el=>el.child(div().text_color(t.muted).child('Use an interactive CLI with Herdr status reporting (OSC 7501). Opening the team sends a role introduction. The Manager can then send tasks. Octopus tool limits and skill selections do not apply.')))
-      .child(div().flex_1()).child(text(this.message,t.accent,11.5).tooltip(this.message))
+      .when(Boolean(this.message),el=>el.child(text(this.message,t.accent,11.5).tooltip(this.message)))
       .child(row().child(button('cli-cancel','Cancel',()=>this.finish()))
         .when(Boolean(this.current),el=>el.child(button('cli-restore','Restore managed agent',()=>this.finish(null))))
         .when(library.some(p=>p.name===this.name.value().trim()),el=>el.child(button('cli-remove','Forget preset',()=>{

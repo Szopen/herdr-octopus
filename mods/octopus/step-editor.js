@@ -4,6 +4,7 @@ import { exec, shared, theme } from 'herdr';
 import { cliProfile } from './external.js';
 import { batchCommand } from './batch.js';
 import { roleName } from './roster.js';
+import { Wand } from './wand.js';
 import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
 
 const agents = [['managed','Managed (OMP / Claude)'],['codex','Codex'],['agy','AGY'],['custom','Custom CLI']];
@@ -16,7 +17,9 @@ const choices = (kind,options,selected,select) => row().id('step-'+kind+'-option
   .children(options.map(([id,title])=>button('step-'+kind+'-'+id,title,()=>select(id),id===selected)));
 
 export class StepEditor {
-  constructor(h,cwd,step,save,cancel,managed) {
+  constructor(h,cwd,step,save,cancel,managed,writer) {
+    this.writer=writer;
+    this.wand=new Wand();
     this.h=h; this.cwd=cwd; this.save=save; this.cancel=cancel; this.managed=managed;
     this.key='octopus.cli.'+(h.on || '');
     const {cli,io}=step;
@@ -40,6 +43,7 @@ export class StepEditor {
     this.savedManaged=this.agent==='managed' ? JSON.stringify(this.value()) : null;
   }
   close() {
+    this.wand.close();
     this.request=null;
     for (const state of [this.model,this.name,this.bin,this.args,this.path,this.literal,this.filename,this.note]) state.release();
   }
@@ -162,7 +166,10 @@ export class StepEditor {
         .when(this.agent==='custom',el=>el.child(this.customPanel(t)))
         .when(!managed,el=>el.child(this.modelPanel(t)))
         .child(this.inputPanel(t)).child(this.outputPanel(t))
-        .child(section('STEP INSTRUCTIONS').child(field(this.note,76,true))))
+        .child(v_flex().flex_shrink_0().gap(5)
+          .child(row().child(slot(label('STEP INSTRUCTIONS')))
+            .child(this.wand.button('step-rewrite',this.note,'step',1600,this.h,this.writer)))
+          .child(field(this.note,120,true))))
       .when(Boolean(this.error),el=>el.child(text(this.error,t.blocked,11.5).flex_shrink_0().tooltip(this.error)))
       .child(row().flex_shrink_0().child(button('step-cancel','Cancel',()=>this.cancel())).child(slot(div()))
         .child(button('step-save','Save step',()=>{

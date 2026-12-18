@@ -47,7 +47,7 @@ export const exec = (bin,args,...rest) => {
 };
 export const knownAgents = async () => world.known;
 export const focused = () => null, spaces = () => world.spaces, terminals = () => world.terminals, machines = () => world.machines;
-export const agents = () => world.agents, panes = () => world.panes || [], props = () => world.props || ({ overlay: 'overlay' });
+export const agents = () => world.agents, panes = () => world.panes || [], props = () => world.props || {};
 export const closeOverlay = () => {}, openOverlay = () => {}, run = (name, args) => { world.runs.push([name, args]); };
 export const readTextFile = async file => world.read?.(file) ?? null, pickFolder = async () => null;`,
 };
@@ -88,6 +88,7 @@ const profiles = await load(octopus,'profiles.js');
 const { ModelPicker } = await load(octopus,'model-picker.js');
 const { ProfileEditor } = await load(octopus,'profile-editor.js');
 const { default: Workshop } = await load(octopus,'main.js');
+const { openWorkshop } = await load(octopus,'ui.js');
 const fleetMod = await load(fleet,'main.js');
 
 const catalogs = {
@@ -717,6 +718,64 @@ test('Pause invalidates pending Auto reads; bad job reports pause without dispat
   assert.equal(launches.length,2);
 });
 
+test('opening Workshop again focuses the existing tab without losing an agent draft',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'team-mode');
+  editor.goal.set_value('Review the model');
+  await click(editor,'new-agent');
+  editor.roleEditor.name.set_value('Animator');
+  editor.roleEditor.brief.set_value('Plan short, repeatable movements for the character.');
+  assert.ok(!render(editor).handlers.has('pipelines'));
+  assert.ok(!screen.handlers.has('new-agent'));
+  world.panes=[{pane:'existing',mod:'octopus'}];
+  t.after(()=>{delete world.panes;});
+  world.props={overlay:'shortcut'};
+  const shortcut=new Workshop(); shortcut.init({},cx); await settle(); shortcut.close();
+  assert.deepEqual(world.runs.at(-1),['pane.focus',{pane:'existing'}]);
+  world.props={};
+  await click(editor,'save-type');
+  assert.equal(world.shared.get('octopus.types')[0].title,'Animator');
+  await click(editor,'exit-types');
+  assert.equal(editor.goal.value(),'Review the model');
+  assert.equal(editor.dirs[0].value(),dir);
+  assert.ok(render(editor).handlers.has('edit-team'));
+});
+
+test('the Fleet shortcut opens a project in a tab without replaying its launch on restore',async t=>{
+  flowFixture(t);
+  world.props={overlay:'fleet'};
+  world.shared.set('octopus.paths',[dir+'/project']);
+  world.shared.set('octopus.fromFleet',{host:0,launch:'omp'});
+  const shortcut=new Workshop(); shortcut.init({},cx); await settle(); shortcut.close();
+  const [action,tab]=world.runs.at(-1);
+  assert.equal(action,'tab.new');
+  assert.equal(tab.mod,'octopus');
+  assert.ok(!JSON.stringify(tab.props).includes(dir));
+  world.props=tab.props;
+  const editor=new Workshop(); editor.init({},cx); await settle();
+  assert.equal(editor.picker.cwd,dir+'/project');
+  assert.ok(render(editor).texts.includes('Launch OMP'));
+  editor.close();
+  const restored=new Workshop(); restored.init({},cx); await settle();
+  assert.ok(render(restored).handlers.has('edit-team'));
+  assert.ok(!screen.handlers.has('apply-model'));
+  restored.close();
+});
+
+test('preview edits go back to the selected workflow step in the originating tab',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'pipelines');
+  const other=new Workshop(); other.init({},cx); await settle();
+  world.shared.set('octopus.inspect',{origin:editor.origin,stepIndex:3});
+  other.render(cx); editor.render(cx); await settle();
+  assert.ok(!other.stepEditor);
+  assert.equal(editor.stepEditor.rig,true);
+  editor.stepEditor.note.set_value('Keep the root at ground level.');
+  await click(editor,'step-save');
+  assert.equal(editor.pipeline.nodes[1].steps[0].note,'Keep the root at ground level.');
+  other.close();
+});
+
 test('tabs separate libraries and keep incomplete graphs, team goals and unsaved flow edits independent',async t=>{
   const {editor}=flowFixture(t);
   editor.task.set_value('Create a bronze dragon. Do not use textures.');
@@ -890,7 +949,8 @@ test('Mission Control can change a queued CLI without touching the current launc
   await click(editor,'save');
   await click(editor,'run');
   const before=current();
-  world.props={overlay:'edit',inspect:{flowId:before.id,stepIndex:1}};
+  openWorkshop({flowId:before.id,stepIndex:1});
+  world.props=world.runs.at(-1)[1].props;
   const edit=new Workshop(); edit.init({},cx); await settle();
   t.after(()=>edit.close());
   edit.stepEditor.model.set_value('new-image-model');
@@ -911,7 +971,8 @@ test('Mission Control edits only the queued profile, pauses Auto and sends assig
   await click(editor,'auto-advance',true);
   await click(editor,'run'); report(0,'Plan');report(1,'Checked');
   const flow=current();
-  world.props={overlay:'edit',inspect:{flowId:flow.id,stepIndex:2,skills:true}};
+  openWorkshop({flowId:flow.id,stepIndex:2,skills:true});
+  world.props=world.runs.at(-1)[1].props;
   const edit=new Workshop(); edit.init({},cx); await settle();
   assert.equal(edit.profile.page,1);
   await click(edit,'skill-'+skills[0].id,true);
@@ -938,12 +999,49 @@ test('Team Skills shortcut and preview edit target a single project member',asyn
   const saved=()=>world.shared.get('octopus.profiles')[key];
   assert.deepEqual(Object.keys(saved()),['developer']);
   assert.deepEqual(saved().developer.skills,[skills[0].id]);
-  world.shared.set('octopus.inspect',{origin:'overlay',role:'developer',skills:true});
+  world.shared.set('octopus.inspect',{origin:editor.origin,role:'developer',skills:true});
   editor.render(cx);await settle();
   assert.equal(editor.profile.page,1);
   await click(editor,'remove-skill-'+skills[0].id);
   await click(editor,'save-profile');
   assert.deepEqual(saved().developer.skills,[]);
+});
+
+test('CLI step descriptions expand in place without executing the workflow or replacing newer edits',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'rmodel');
+  const draft='apply mixamo animations walk and idle';
+  const expanded='Apply the Mixamo Walk and Idle animations to the supplied rig and check both clips.';
+  const note=editor.lines[2].note, other=editor.lines[1].note.value();
+  note.set_value(draft);
+  let finish;
+  world.exec=(bin,argv)=>new Promise(resolve=>{
+    const request=JSON.parse(argv.at(-1));
+    assert.equal(request.kind,'step');
+    assert.equal(request.text,draft);
+    assert.equal(request.model,'lab/fast');
+    finish=()=>resolve(reply({text:expanded}));
+  });
+  await click(editor,'note2',null,tick);
+  finish(); await settle();
+  assert.equal(note.value(),expanded);
+  assert.equal(editor.lines[1].note.value(),other);
+  assert.equal(world.runs.length,0);
+  await click(editor,'note2');
+  assert.equal(note.value(),draft);
+  await click(editor,'agent2');
+  await click(editor,'step-rewrite',null,tick);
+  editor.stepEditor.note.set_value('Only use Idle');
+  finish(); await settle();
+  assert.equal(editor.stepEditor.note.value(),'Only use Idle');
+  await click(editor,'step-cancel');
+  assert.equal(note.value(),draft);
+  await click(editor,'agent2');
+  await click(editor,'step-rewrite',null,tick);
+  finish(); await settle();
+  await click(editor,'step-save');
+  assert.equal(note.value(),expanded);
+  assert.equal(editor.lines[2].cli.agent,'codex');
 });
 
 test('wand fills just the task, allows undo and rejects a late result after typing',async t=>{

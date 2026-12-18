@@ -1,8 +1,8 @@
 import { View, PathBuilder, div, svg } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
-import { agents, checking, closeOverlay, machines, openOverlay, panes, props, run, setShared, shared, terminals, theme } from 'herdr';
+import { agents, checking, closeOverlay, machines, panes, props, run, setShared, shared, terminals, theme } from 'herdr';
 import { hosts } from './hosts.js';
-import { button, label, row, slot, text } from './ui.js';
+import { button, label, openWorkshop, row, slot, text } from './ui.js';
 import { snapshot } from './graph.js';
 import { pauseRun, startController } from './runner.js';
 
@@ -69,7 +69,8 @@ export default class Overview extends View {
     const p = props() ?? {};
     this.overlay = p.overlay;
     if (this.overlay) {
-      this.origin = p.origin;
+      this.origin = p.workshop || p.origin;
+      this.parentOverlay=p.origin;
       this.draft = p.draft;
       this.teamDraft = p.team;
     } else if (!checking()) {
@@ -96,8 +97,11 @@ export default class Overview extends View {
     }
     if (!this.origin) closeOverlay(this.overlay);
   }
-  workshop(props) {
-    openOverlay({mod:'octopus',width:1000,height:700,...(props ? {props} : {})});
+  workshop(options) {
+    if (this.overlay) closeOverlay(this.overlay);
+    if (this.parentOverlay) closeOverlay(this.parentOverlay);
+    if (!options && this.origin && !this.parentOverlay) return;
+    openWorkshop(options?.inspect || options);
   }
   edit(node,skills) {
     if (node.preview) {
@@ -114,7 +118,7 @@ export default class Overview extends View {
     const agent = agents().some(a=>a.address===address), pane = !agent && panes().find(p=>p.terminal===address);
     if (!agent && !pane) return;
     if (this.overlay) closeOverlay(this.overlay);
-    if (this.origin) closeOverlay(this.origin);
+    if (this.parentOverlay) closeOverlay(this.parentOverlay);
     if (agent) run('agent.focus',{terminal:address});
     else run('pane.focus',{pane:pane.pane});
   }

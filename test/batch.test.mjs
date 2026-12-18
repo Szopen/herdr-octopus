@@ -94,12 +94,18 @@ test('custom argv keeps literal tokens intact and publishes the validated path b
   const job = 'custom1234', input = join(cwd,'input; with spaces.txt');
   const output = join(cwd,'octopus-output',job,'reply.json');
   writeFileSync(input,'artifact input');
+  mkdirSync(join(cwd,'animations'));
+  const file=join(cwd,'animations','Game A.zip');
+  writeFileSync(file,'game reference');
   const program = `import { writeFileSync } from 'node:fs';
-    const [prompt,input,output,model,literal] = process.argv.slice(1);
-    writeFileSync(output, JSON.stringify({prompt,input,model,literal,cwd:process.cwd()}), {flag:'wx'});
+    const [prompt,input,output,model,reference,literal] = process.argv.slice(1);
+    writeFileSync(output, JSON.stringify({prompt,input,model,reference,literal,cwd:process.cwd()}), {flag:'wx'});
     console.log('Short final summary.');`;
-  const cli = {agent:'custom',name:'Node',bin:process.execPath,model:'test model',args:[
-    '--input-type=module','-e',program,'--','{prompt}','{input}','{output}','{model}','literal; $(echo {input})']};
+  const cli = {agent:'custom',name:'Node',bin:process.execPath,model:'test model',file:'animations/Game A.zip',args:[
+    '--input-type=module','-e',program,'--','{prompt}','{input}','{output}','{model}','{file}','literal; $(echo {input})']};
+  fail(/project-relative/,'check',{cli:{...cli,file:'../game.zip'}});
+  fail(/reference file/,'check',{cli:{...cli,file:''}});
+  fail(/regular file/,'check',{cli:{...cli,file:'missing.zip'}});
   const spec = {job,cli,role:'Reviewer',brief:'Check the decision.',io:io({input:'file',value:'input; with spaces.txt',output:'file',filename:'reply.json'})};
   ok('check',{...spec,job:undefined});
   fail(/fully qualified absolute path/,'check',{cli:{...cli,bin:'./agent'}});
@@ -108,14 +114,15 @@ test('custom argv keeps literal tokens intact and publishes the validated path b
   assert.equal(text,`Artifact: ${output}\nShort final summary.`);
   assert.deepEqual(report(job),{job,text});
   const received = JSON.parse(readFileSync(output,'utf8'));
-  assert.deepEqual({...received,prompt:undefined},{input,model:cli.model,literal:'literal; $(echo {input})',cwd,prompt:undefined});
+  assert.deepEqual({...received,prompt:undefined},{input,model:cli.model,reference:file,literal:'literal; $(echo {input})',cwd,prompt:undefined});
   for (const value of [task,spec.role,spec.brief,input,output]) assert.ok(received.prompt.includes(value));
 });
 
 test('a titled output tree keeps sources, reports and rig iterations together without overwriting a namesake', t=>{
   const {cwd,ok,fail,tmp}=fixture(t,true);
   const folder='kilicli_sovalye_project123', root=join(cwd,'octopus-output',folder);
-  const output=JSON.parse(ok('reserve',{folder}));
+  const prompt='Kılıçlı şövalye\\n\\n- **T-pose**\\n- Kalkan ayrı olsun.';
+  const output=JSON.parse(ok('reserve',{folder,prompt}));
   const cli={agent:'custom',name:'Node',bin:process.execPath,model:'',args:['-e',"console.log('Armour plan');",'--','{prompt}']};
   ok('run',{job:'plan12345',cli,output:{...output,stage:'01_planner_plan12345'}},'Plan armour');
   assert.equal(readFileSync(join(root,'01_planner_plan12345','report.txt'),'utf8'),'Armour plan');
@@ -126,10 +133,12 @@ test('a titled output tree keeps sources, reports and rig iterations together wi
   const next={job:'stage2345',source,io:io({input:'code'})};
   assert.ok(JSON.parse(ok('prepare',next)).instructions.includes(file));
   const attach=`octopus-output/${folder}/${source.output.stage}/model.glb`;
-  assert.deepEqual(JSON.parse(ok('reserve',{folder:'pose_rig12345',attach})),{folder,continuation:'rig_rig12345'});
+  assert.deepEqual(JSON.parse(ok('reserve',{folder:'pose_rig12345',attach,prompt:'Rig only'})),{folder,continuation:'rig_rig12345'});
+  assert.equal(readFileSync(join(root,'rig_rig12345','prompt.md'),'utf8'),'Rig only');
   assert.equal(JSON.parse(ok('reserve',{folder:'pose_rig12346',attach})).continuation,'rig_rig12346');
   assert.equal(JSON.parse(ok('reserve',{folder:'kilicli_sovalye_project456'})).folder,'kilicli_sovalye_project456');
-  fail(/EEXIST/,'reserve',{folder});
+  fail(/EEXIST/,'reserve',{folder,prompt:'Do not replace the initial task'});
+  assert.equal(readFileSync(join(root,'prompt.md'),'utf8'),prompt);
   assert.equal(readFileSync(file,'utf8'),'export default 123');
   for (const bad of ['../other','Old Name','Project_project123','name__project123']) fail(/Invalid project slug/,'reserve',{folder:bad});
   fail(/Invalid task output/,'prepare',{...source,output:{folder,stage:'../other'}});
@@ -144,7 +153,8 @@ test('organizing a named task reuses its job IDs and keeps the previous paths re
   const dir=join(cwd,'octopus-output',previous.folder,previous.stage);
   mkdirSync(dir,{recursive:true});
   writeFileSync(join(dir,'notes.txt'),'Keep both clips.');
-  ok('organize',{folder,jobs:[{job,stage,previous}]});
+  ok('organize',{folder,jobs:[{job,stage,previous}],prompt:'Animate the knight.'});
+  assert.equal(readFileSync(join(cwd,'octopus-output',folder,'prompt.md'),'utf8'),'Animate the knight.');
   for (const output of [previous,{folder,stage}]) {
     const {path}=JSON.parse(ok('verify',{job,output,io:io({output:'file',filename:'notes.txt'})}));
     assert.equal(readFileSync(path,'utf8'),'Keep both clips.');

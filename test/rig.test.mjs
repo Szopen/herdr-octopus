@@ -175,6 +175,37 @@ test('joined indexed mesh has a normalized gradual joint transition that actuall
   assert.throws(() => inspectRig(changed),/different rendered weights/);
 });
 
+test('a narrow elbow band follows both sides of a shared pivot without losing its rest pose', t => {
+  const f = fixture();
+  const p = f.add('VEC3', [[-.016,.07,0],[.016,.07,0],[0,.068,.01]]);
+  f.doc.meshes[0].primitives.push({attributes:{POSITION:p}});
+  const plan = {joints:[
+    {name:'Arm',parent:null,position:[-.32,0,0],tip:[0,0,0]},
+    {name:'Forearm',parent:'Arm',position:[0,0,0],tip:[.246,0,0]}
+  ],meshes:[{node:0,weighted:['Forearm','Arm']}]};
+  const {input,planPath,output} = files(t,f,plan);
+  assert.equal(buildRig(input,planPath,output),inspectRig(output));
+  const out = decode(readFileSync(output)), [band] = out.doc.meshes[0].primitives;
+  const pose = {[out.doc.skins[0].joints[1]]:{translate:[0,0,1]}};
+  near(skinnedPosition(out,band,0),[-.016,.07,0]);
+  near(skinnedPosition(out,band,1),[.016,.07,0]);
+  const upper = skinnedPosition(out,band,0,pose)[2], lower = skinnedPosition(out,band,1,pose)[2];
+  assert.ok(upper > 0 && upper < .45 && lower > .55 && lower < 1);
+  near(skinnedPosition(out,band,2,pose),[0,.068,.51]);
+});
+
+test('a coplanar ring with no axial span cannot claim a weighted bend', t => {
+  const f = fixture();
+  const p = f.add('VEC3', [[0,.07,0],[0,0,.07],[0,-.07,0]]);
+  f.doc.meshes[0].primitives.push({attributes:{POSITION:p}});
+  const joints = jointPlan();
+  joints[0].tip = joints[1].position;
+  f.doc.nodes[0].translation = [3,0,0];
+  const {input,planPath,output} = files(t,f,{joints,meshes:[{node:0,weighted:['Body','Hinge']}]});
+  assert.throws(() => buildRig(input,planPath,output),/meaningfully vary weights/);
+  assert.equal(existsSync(output),false);
+});
+
 test('bad input, incomplete plans and exclusive output fail without replacing artifacts',t => {
   const f = joined(), plan = {joints:jointPlan(),meshes:[{node:0,weighted:['Body','Hinge']}]};
   const {input,planPath,output,setInput,setPlan} = files(t,f,plan);

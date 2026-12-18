@@ -42,6 +42,7 @@ export function checkStep(s) {
       }
       if (args.includes('{model}') && !cli.model.trim()) throw new Error('Set the model used by {model}.');
       if (args.includes('{input}') && !fileInput(s)) throw new Error('{input} requires a file input.');
+      if (args.includes('{file}') && !cli.file?.split(/[\\/]/).every(portable)) throw new Error('Set a project-relative reference file for {file}.');
       if (args.includes('{output}') && !fileOutput(s)) throw new Error('{output} requires a file output.');
     }
   }

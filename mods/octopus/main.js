@@ -1,11 +1,11 @@
 import { View, div } from 'gpui-kit';
 import { v_flex, Textarea, TextareaState } from 'gpui-base';
 import { checking, closeOverlay, exec, focused, machines, openOverlay, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
-import { hosts, recipes, step, route, folder, validate, preflight, collect, studioRecipe, modelRecipe, rigRecipe } from './flow.js';
-import { Pipeline, compilePipeline, pipelineDraft, pipelineStarter, rigFromRun, stagedCopy } from './pipeline.js';
+import { hosts, recipes, step, route, folder, validate, preflight, collect, studioRecipe, modelRecipe, rigRecipe, promptToRigRecipe } from './flow.js';
+import { Pipeline, RunInputs, compilePipeline, inputHeader, pipelineDraft, pipelineStarter, rigFromRun, stagedCopy } from './pipeline.js';
 import { checkStep, cliTitle, ioLabel, runPaths, runTitle, taskTitle } from './batch.js';
 import { StepEditor } from './step-editor.js';
-import { automatic, canOrganize, canRetry, history, launchStage, liveFor, organizeRun, pauseRun, repeat, retryStep, runById, saveRun, uid } from './runner.js';
+import { automatic, canOrganize, canRetry, changeRunHistory, history, launchStage, liveFor, organizeRun, pauseRun, repeat, retryStep, runById, saveRun, uid } from './runner.js';
 import { Wand } from './wand.js';
 import { stages } from './stages.js';
 import { canDelegate, projects, projectTeam, teamSteps, openTeam, teamTerminals } from './team.js';
@@ -18,7 +18,7 @@ import { CliEditor } from './cli-editor.js';
 import { cliCommand } from './external.js';
 import { choiceTitle, defaultModel, plainCommand, selection } from './models.js';
 import { agentTitle } from './agents.js';
-import { button, checkbox, field, input, label, openWorkshop, row, slot, text } from './ui.js';
+import { button, checkbox, copyButton, field, input, label, openWorkshop, row, slot, text } from './ui.js';
 import { ready as syncReady, syncCommand, syncSummary } from './sync.js';
 
 const saved = () => shared('octopus.recipes') || [];
@@ -50,7 +50,7 @@ export default class Workshop extends View {
     const entry=request && request.ticket===p.ticket && !checking() ? request : null;
     if (entry) setShared('octopus.workshopRequest',null);
     const intent=entry?.intent, pending=entry?.fleet;
-    this.inspectingRun=intent?.flowId;
+    this.inspectingRun=intent?.stepIndex!=null && intent.flowId;
     const paths = shared('octopus.paths') || {};
     this.cycles = input('3','∞');
     const here = focused(), active = spaces().find(s => s.active);
@@ -85,6 +85,7 @@ export default class Workshop extends View {
     if (this.launcher) return;
     this.closeProfile();
     this.wand.close();
+    this.runInputs?.close();
     for (const s of [...this.dirs, this.goal, this.task, this.runName, this.output, this.name, this.cycles, ...this.lines.map(l => l.note)]) s.release();
   }
   section() {
@@ -99,6 +100,7 @@ export default class Workshop extends View {
       name:this.name.value(),id:this.source,host:this.host,paths:this.dirs.map(d=>d.value()),
       team:this.teamMode,goal:this.goal.value(),task:this.task.value(),title:this.runName.value(),
       loop:this.loop,maxCycles:this.cycles.value(),autoAdvance:this.autoAdvance,pipeline:this.pipeline,
+      inputs:this.runInputs?.snapshot(false),
       steps:this.lines.map(s=>({...s,note:s.note.value()}))
     };
   }
@@ -131,6 +133,9 @@ export default class Workshop extends View {
   load(r) {
     this.closeProfile();
     this.pipeline=null;
+    this.textFocus=null;
+    this.runInputs?.close();
+    this.runInputs=new RunInputs(r.inputs);
     this.wand?.close(); this.wand = new Wand();
     this.autoAdvance = r.autoAdvance ?? true;
     this.loop = r.loop === true;
@@ -139,7 +144,7 @@ export default class Workshop extends View {
     for (const l of this.lines || []) l.note.release();
     this.name = input(r.name, r.nodes || r.pipeline ? 'Pipeline name' : 'Flow name');
     this.lines = r.steps.map(s => {
-      const note=TextareaState.new({rows:s.studio?2:1,placeholder:'Stage instructions'});
+      const note=TextareaState.new({rows:s.studio?2:3,placeholder:'Stage instructions'});
       note.set_value(s.note);
       return {...s,note};
     });
@@ -158,13 +163,14 @@ export default class Workshop extends View {
     const name = this.name.value().trim();
     if (!name) throw new Error('Give this flow a name.');
     const paths=this.dirs.map((s,i)=>this.host==='all' || i===this.host ? s.value().trim() : '');
-    if (this.pipeline) return {name,host:this.host,paths,autoAdvance:this.autoAdvance,
-      ...compilePipeline(this.pipeline.nodes,this.host,paths,this.source)};
+    const base={name,host:this.host,paths,autoAdvance:this.autoAdvance};
+    if (this.runInputs.fields.length) base.inputs=this.runInputs.snapshot();
+    if (this.pipeline) return {...base,...compilePipeline(this.pipeline.nodes,this.host,paths,this.source)};
     const steps = route(this.lines.map((s,i) => ({ ...s, parallel: Boolean(i && s.parallel), note: s.note.value().trim() })), this.host);
     validate(steps);
     const limit = this.cycles.value().trim();
     if (this.loop && limit && !/^(?:[2-9]|[1-9][0-9]{1,2})$/.test(limit)) throw new Error('Set 2–999 cycles, or leave blank to loop until stopped.');
-    return { name, host:this.host, steps, autoAdvance:this.autoAdvance, loop:this.loop, maxCycles:this.loop ? Number(limit) : 3, paths };
+    return {...base,steps,loop:this.loop,maxCycles:this.loop ? Number(limit) : 3};
   }
   syncFlow(previous,recipe) {
     const draft=this.drafts.pipelines;
@@ -224,6 +230,7 @@ export default class Workshop extends View {
     if (flowId) {
       const flow = runById(flowId);
       if (!flow) { this.message='This run is no longer available.'; return; }
+      if (intent.rerun) return this.rerun(flow);
       this.showRun(flow);
       if (stepIndex == null) return;
       if (!flow.steps[stepIndex]) { this.message='This step is no longer available.'; return; }
@@ -232,7 +239,7 @@ export default class Workshop extends View {
       if (upcoming) pauseRun(flow.id);
       this.load(flow);
       this.source = flow.recipeId;
-      this.task.set_value(flow.task);
+      this.restoreTask(flow);
       if (upcoming) this.current=flow.id;
       this.editStep(cx,this.lines[stepIndex],skills,upcoming ? runById(flow.id) : null);
       return;
@@ -246,6 +253,17 @@ export default class Workshop extends View {
       const line=this.pipeline ? this.pipeline.nodes.flatMap(n=>n.steps)[stepIndex] : this.lines[stepIndex];
       if (line) this.editStep(cx,line,skills);
     }
+  }
+  rerun(flow) {
+    if (this.busy) return;
+    if (flow.pipeline) this.openPipeline(pipelineDraft(flow));
+    else { this.load(flow); this.source=null; }
+    this.restoreTask(flow);
+    this.message='Edit the prompt, then start a new run. The original run and saved template stay unchanged.';
+  }
+  restoreTask(flow) {
+    const header=inputHeader(flow.inputs);
+    this.task.set_value(flow.task.startsWith(header)?flow.task.slice(header.length):flow.task);
   }
   showRun(flow) {
     this.rememberDraft();
@@ -269,6 +287,18 @@ export default class Workshop extends View {
     this.roleEditor?.close(); this.roleEditor=null;
     this.cli?.close(); this.cli=null;
     this.stepEditor?.close(); this.stepEditor=null;
+    this.inputEditor?.close(); this.inputEditor=null;
+  }
+  editInputs() {
+    if (this.busy) return;
+    this.closeProfile();
+    this.inputEditor=new RunInputs(this.runInputs.snapshot(false),fields=>{
+      this.closeProfile();
+      if (!fields) return;
+      this.runInputs.close();
+      this.runInputs=new RunInputs(fields);
+      this.message=`Run inputs applied. Click ${this.source?'Update':'Save'} to keep these defaults.`;
+    });
   }
   editTypes(mode,line=null) {
     if (this.busy) return;
@@ -506,9 +536,28 @@ export default class Workshop extends View {
     const custom=this.runName.value().trim();
     return taskTitle(custom || this.task.value(),this.name.value().trim(),Boolean(custom));
   }
+  expandText(id,state,title,host,choice) {
+    return button('expand-'+id,'Expand',()=>{
+      this.textFocus={id,state,title,host,choice};
+    },false,'Edit '+title.toLowerCase()+' full screen');
+  }
+  textPanel(t) {
+    const {id,state,title,host,choice}=this.textFocus,task=state===this.task;
+    return v_flex().size_full().gap(10)
+      .child(row().child(slot(text(title,t.foreground,17).font_semibold()))
+        .child(copyButton(this,'copy-text','Copy',()=>state.value()))
+        .child(this.wand.button(id,state,task?'task':'step',task?4000:1600,hosts[host],choice))
+        .child(button('text-done','Done',()=>{this.textFocus=null;},true)))
+      .child(div().flex_1().min_h(0).child(Textarea.new(state).size_full().p(14).text_size(14)
+        .bg(t.background).text_color(t.foreground).rounded(8).border_1().border_color(t.input)))
+      .child(text(`Edits stay in this draft  ·  ${task?'4,000':'1,600'} characters maximum`,t.muted));
+  }
   taskField(host,height) {
+    const choice=projectModel(host,this.dirs[host].value());
     return row().flex_none().child(slot(field(this.task,height,true)))
-      .child(this.wand.button('task',this.task,'task',4000,hosts[host],projectModel(host,this.dirs[host].value())));
+      .child(v_flex().gap(4).items_center()
+        .child(this.wand.button('task',this.task,'task',4000,hosts[host],choice))
+        .child(this.expandText('task',this.task,'Run prompt',host,choice)));
   }
   titleField() {
     const title=this.taskTitle();
@@ -517,8 +566,12 @@ export default class Workshop extends View {
   }
   launch(cx, previous) {
     this.work(cx, async () => {
-      const flow = previous || { ...this.config(), title:this.taskTitle(), task:this.task.value().trim(), id:uid(), recipeId:this.source, rounds:[] };
-      if (!flow.task || flow.task.length > 4000) throw new Error('Enter a task of 1–4,000 characters.');
+      const flow = previous || { ...this.config(), title:this.taskTitle(), id:uid(), recipeId:this.source, rounds:[] };
+      if (!previous) {
+        const task=this.task.value().trim();
+        if (!task || task.length>4000) throw new Error('Enter a task of 1–4,000 characters.');
+        flow.task=inputHeader(flow.inputs)+task;
+      }
       const handoff = previous ? this.output.value().trim() : '';
       if (previous && (this.collected !== flow.rounds.at(-1)[0].id || !handoff)) throw new Error('Collect the reports and review the handoff first.');
       const next = await launchStage({...flow,defaults:flow.defaults || flowDefaults(flow.paths)},handoff);
@@ -598,6 +651,7 @@ export default class Workshop extends View {
       this.current===f.id,()=>this.showRun(f))));
     if (tab==='flows') heading('STARTER FLOWS')
       .child(template(modelRecipe(host),'model')).child(template(rigRecipe(host),'rig'))
+      .child(template(promptToRigRecipe(host),'prompt-rig'))
       .child(button('new-studio','+  3D model flow',()=>{if (!this.busy) this.load(studioRecipe(host));},false,'Plan → AGY image → Three.js and GLB on one machine'))
       .children(recipes.map(template));
     return v_flex().w(222).h_full().flex_shrink_0().p(13).gap(8).bg(t.surface)
@@ -613,7 +667,7 @@ export default class Workshop extends View {
     else if (this.pipeline) {
       try {
         const config=this.config();
-        options.draft={...config,id:'draft',rounds:[],task:this.task.value(),defaults:flowDefaults(config.paths)};
+        options.draft={...config,id:'draft',rounds:[],task:inputHeader(config.inputs)+this.task.value(),defaults:flowDefaults(config.paths)};
       } catch (err) { this.message=err.message; return; }
     } else if (this.teamMode) {
       const path=this.dirs[this.host].value().trim(), key=projectKey(this.host,path);
@@ -623,8 +677,10 @@ export default class Workshop extends View {
           agent:profiles[m.role]?.external?.name || agentTitle(selection(hosts[this.host],profiles[m.role],project).agent)}))};
     } else {
       const steps = this.lines.map(s => ({...s,note:s.note.value()}));
+      let inputs;
+      try { inputs=this.runInputs.snapshot(); } catch (err) { this.message=err.message; return; }
       options.draft = {id:'draft', name:this.name.value().trim() || 'Untitled flow', steps:route(steps,this.host), rounds:[],
-        task:this.task.value(), autoAdvance:this.autoAdvance, loop:this.loop, defaults:flowDefaults(this.dirs.map(d=>d.value().trim()))};
+        inputs,task:inputHeader(inputs)+this.task.value(), autoAdvance:this.autoAdvance, loop:this.loop, defaults:flowDefaults(this.dirs.map(d=>d.value().trim()))};
     }
     if (options.draft && (this.task.value().trim() || this.runName.value().trim())) options.draft.title=this.taskTitle();
     openOverlay({mod:'octopus-overview',width:1060,height:680,props:options});
@@ -686,6 +742,7 @@ export default class Workshop extends View {
     return row().child(slot(field(this.name,33)))
       .when(changed,el=>el.child(text(`${this.lines.length} in draft · ${count} saved`,theme().blocked)))
       .when(!this.pipeline && this.host!=='all' && !this.lines.some(s=>s.studio || s.cli || s.io),el=>el.child(button('import-team','Use flow as team',cx=>this.useAsTeam(cx),false,'Copy distinct roles, step settings and instructions into this project’s team.')))
+      .child(button('edit-inputs','Run inputs',()=>this.editInputs(),false,'Add, rename, reorder or remove fields for this template'))
       .child(button('save',this.source?'Update':'Save',()=>this.save(false),changed))
       .when(Boolean(this.source),e=>e.child(button('copy','Duplicate',()=>this.save(true),false,'Enter a new name first'))
         .child(button('del',this.remove?'Confirm deletion':'Delete',()=>{
@@ -707,6 +764,7 @@ export default class Workshop extends View {
           if (this.busy) return;
           const copy=stagedCopy(host,this.lines.map(s=>({note:s.note.value()}))), task=this.task.value(), title=this.runName.value();
           copy.autoAdvance=this.autoAdvance;
+          copy.inputs=this.runInputs.snapshot(false);
           copy.paths[host]=this.dirs[host].value();
           this.load(copy);
           this.task.set_value(task);
@@ -725,6 +783,7 @@ export default class Workshop extends View {
       .child(v_flex().flex_1().min_h(0).id('model-stages').overflow_y_scrollbar().gap(8)
         .children(this.lines.map((s,i)=>v_flex().gap(4).flex_none()
           .child(text(`${i+1}   ${captions[i]}`,t.accent,12.5).font_medium()).child(field(s.note,56,true))))
+        .when(this.runInputs.fields.length>0,el=>el.child(this.runInputs.render()))
         .child(this.titleField()).child(label('MODEL BRIEF  /  PER RUN · NOT SAVED')).child(this.taskField(host,66)))
       .child(row().child(slot(text('New folder per run · CLI quotas apply',t.muted,11.5)))
         .child(button('probe','Check setup',cx=>this.check(cx),false,'No generation or model calls'))
@@ -735,7 +794,7 @@ export default class Workshop extends View {
     if (!this.teamMode && this.lines[0]?.studio) return this.studioPanel();
     const t = theme(); let level = 0;
     const taskHost = this.host === 'all' ? this.lines[0].host : this.host;
-    const add = parallel => this.lines.push({ ...step(this.host === 'all' ? 0 : this.host, 'plan', '', parallel), note:TextareaState.new({rows:1,placeholder:'Stage instructions'}) });
+    const add = parallel => this.lines.push({ ...step(this.host === 'all' ? 0 : this.host, 'plan', '', parallel), note:TextareaState.new({rows:3,placeholder:'Stage instructions'}) });
     return v_flex().size_full().gap(11)
       .when(!this.teamMode,el=>el.child(this.flowName()))
       .when(hosts.length>1, el => el.child(row()
@@ -770,7 +829,8 @@ export default class Workshop extends View {
           this.lines[0].io={...this.lines[0].io,value:match.steps[0].io.value};
           this.message='Selected the most recent completed model in this workspace.';
         }))))
-      .when(!this.teamMode,el=>el.child(this.titleField()).child(this.taskField(taskHost,this.host==='all'?48:56))
+      .when(!this.teamMode && this.runInputs.fields.length>0,el=>el.child(this.runInputs.render()))
+      .when(!this.teamMode,el=>el.child(this.titleField()).child(this.taskField(taskHost,76))
       .child(row().child(checkbox('auto-advance',this.autoAdvance,'Auto',on=>{this.autoAdvance=on;},'Send final reports without manual review. Keep the Mission Control tab open.'))
         .child(checkbox('loop',this.loop,'Loop',on=>{this.loop=on;},'Pass the last report to stage one of the next cycle. Each cycle starts new agents.'))
         .when(this.loop,e=>e.child(label('CYCLES')).child(div().w(48).child(field(this.cycles,28)).tooltip('2–999 cycles. Blank repeats until stopped.')))
@@ -782,7 +842,7 @@ export default class Workshop extends View {
         const isWrite = canEdit(s), host=this.host==='all'?s.host:this.host;
         const choice=selection(hosts[host],s.profile,projectModel(host,this.dirs[host].value()));
         const title=s.cli ? `${cliTitle(s.cli)} · ${s.cli.model || 'default'}` : choiceTitle(choice,true);
-        return row().flex_shrink_0().rounded(8).bg(t.surface).p(6).gap(4)
+        const tools=row().flex_none().flex_wrap().gap(5)
           .child(button('step'+i,`${level}${i && s.parallel ? ' ∥' : ' ›'}`, () => { if (i) s.parallel = !s.parallel; },false,'Switch between a new stage and parallel execution').w(42))
           .when(this.host === 'all', el => el.child(button('host'+i,hosts[s.host].title, () => {s.host = (s.host + 1) % hosts.length;},false,'Change target machine').w(96)))
           .child(button('role'+i,roleName(s),()=>this.editTypes('step',s),false,roleName(s)+' · Choose a different role or create an agent type').w(122).overflow_hidden().text_color(isWrite ? t.blocked : t.accent))
@@ -792,7 +852,8 @@ export default class Workshop extends View {
           .when(Boolean(s.cli || s.io),el=>el.child(button('io'+i,div().min_w(0).truncate().child(ioLabel(s)),cx=>this.editStep(cx,s),false,
             `${ioLabel(s)} · ${s.io?.filename || 'Edit handoff'}`).w(112)))
           .when(!s.cli && !s.io && s.role!=='opinion',el=>el.child(button('skills-step'+i,skillCount(s.profile),cx=>this.editProfile(cx,s,false,true),false,'Assign skills to this step')))
-          .child(slot(field(s.note,34,true)))
+          .child(slot(div()))
+          .child(this.expandText('note'+i,s.note,roleName(s)+' · Step instructions',host,choice))
           .child(this.wand.button('note'+i,s.note,'step',1600,hosts[host],choice))
           .child(button('up'+i,'↑', () => { if (i) this.lines.splice(i-1,0,...this.lines.splice(i,1)); },false,'Move up'))
           .child(button('rm'+i,'×', () => {
@@ -801,6 +862,8 @@ export default class Workshop extends View {
               this.lines.splice(i,1)[0].note.release();
             }
           },false,'Remove step'));
+        return v_flex().flex_none().min_w(0).rounded(8).bg(t.surface).p(8).gap(7)
+          .child(tools).child(field(s.note,78,true));
       })))
       .child(row().child(slot(text(this.loop && !this.cycles.value().trim() ? 'Repeats until stopped · new agents each cycle' :
         this.lines.some(s=>s.cli)?'CLI steps use their own permissions. Review commands before starting.':
@@ -819,12 +882,8 @@ export default class Workshop extends View {
       .child(row().child(slot(text(title,t.foreground,16).font_semibold().tooltip(title))).child(text(`${state}  ·  Stage ${idx} / ${groups.length}`, t.accent))
         .when(Boolean(flow.loop || flow.cycle>1),el=>el.child(text(`Cycle ${flow.cycle || 1} / ${flow.maxCycles || '∞'}`,t.muted)))
         .when(Boolean(rig),el=>el.child(button('rig-result','Rig this model',()=>{if (!this.busy) this.load(rig);},false,'Open Model to Rig with this output. No agents are launched.')))
-        .child(button('clone','Open in editor', () => {
-          if (this.busy) return;
-          if (flow.pipeline) this.openPipeline(pipelineDraft(flow));
-          else { this.load(flow); this.source = null; }
-          this.task.set_value(flow.task);
-        })))
+        .child(copyButton(this,'copy-prompt-'+flow.id,'Copy prompt',flow.task))
+        .child(button('clone','Run again',()=>this.rerun(flow),false,'Edit the prompt in a new draft before starting')))
       .child(row().child(text(flow.name,t.muted,11.5)).child(slot(text(paths,t.accent,11.5).tooltip(paths)))
         .when(legacy,el=>el.child(button('organize','Organize outputs',cx=>this.work(cx,async()=>{
           const updated=await organizeRun(flow);
@@ -867,7 +926,7 @@ export default class Workshop extends View {
         .when(!flow.closed, e => e.child(button('archive', this.confirm ? 'Confirm archive' : 'Archive', () => {
           if (this.busy) return;
           if (!this.confirm) { this.confirm = true; return; }
-          saveRun({ ...flow, closed:true }); this.selectTab(this.section());
+          changeRunHistory(flow.id,'archive'); this.selectTab(this.section());
         })).when(Boolean(next && !auto && !flow.finished), el => el.child(button('advance',groups[idx]?'Approve and continue':'Approve next cycle', cx => this.launch(cx, flow), true, 'Send the original task and edited report to the next stage')))));
   }
   render(cx) {
@@ -878,10 +937,10 @@ export default class Workshop extends View {
       this.inspect(cx,intent);
     }
     const t = theme(), current = runById(this.current), tab=this.section();
-    const editor=this.stepEditor || this.cli || this.roleEditor || this.profile;
+    const editor=this.inputEditor || this.stepEditor || this.cli || this.roleEditor || this.profile;
     const root=row().size_full().gap(0).bg(t.popover).text_color(t.foreground).text_size(12);
-    if (editor || this.picker || this.syncPage) {
-      const body=editor ? editor.render() : this.picker ? this.modelPanel() : this.syncPanel();
+    if (this.textFocus || editor || this.picker || this.syncPage) {
+      const body=this.textFocus ? this.textPanel(t) : editor ? editor.render() : this.picker ? this.modelPanel() : this.syncPanel();
       return root.justify_center().child(v_flex().w_full().max_w(1120).h_full().min_w(0).p(22).gap(12)
         .child(label('OCTOPUS   /   '+tab.toUpperCase()))
         .child(div().flex_1().min_h(0).child(body))

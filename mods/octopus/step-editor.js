@@ -5,7 +5,7 @@ import { cliProfile } from './external.js';
 import { batchCommand } from './batch.js';
 import { roleName } from './roster.js';
 import { Wand } from './wand.js';
-import { button, checkbox, field, input, label, row, slot, text } from './ui.js';
+import { button, checkbox, copyButton, field, input, label, row, slot, text } from './ui.js';
 
 const agents = [['managed','Managed (OMP / Claude)'],['codex','Codex'],['agy','AGY'],['custom','Custom CLI']];
 const outputs = [['text','Text'],['image','Image'],['code','Code'],['glb','GLB'],['file','File']];
@@ -31,13 +31,14 @@ export class StepEditor {
     this.name=input(cli?.name || '','Agent name');
     this.bin=input(cli?.bin || '','Executable or absolute path');
     this.args=input(JSON.stringify(cli?.args || ['{prompt}']));
+    this.file=input(cli?.file || '','Project-relative file path');
     this.inputKind=io?.input || 'previous'; this.outputKind=io?.output || 'text'; this.three=io?.three === true;
     this.rig=io?.rig===true;
     this.path=input(pathInput(this.inputKind) ? io.value : '','Project-relative path (optional)');
     this.literal=TextareaState.new({rows:2,placeholder:'Literal text to send with the task'});
     if (this.inputKind==='text') this.literal.set_value(io.value);
     this.filenames={}; this.filename=input(io?.filename || '','Output filename (no folders)');
-    this.note=TextareaState.new({rows:3,placeholder:'Optional instructions for this step'});
+    this.note=TextareaState.new({rows:8,placeholder:'Optional instructions for this step'});
     this.note.set_value(step.note);
     this.error=''; this.catalog=[]; this.catalogMessage=''; this.request=null;
     this.savedManaged=this.agent==='managed' ? JSON.stringify(this.value()) : null;
@@ -45,7 +46,7 @@ export class StepEditor {
   close() {
     this.wand.close();
     this.request=null;
-    for (const state of [this.model,this.name,this.bin,this.args,this.path,this.literal,this.filename,this.note]) state.release();
+    for (const state of [this.model,this.name,this.bin,this.args,this.file,this.path,this.literal,this.filename,this.note]) state.release();
   }
   selectAgent(agent) {
     if (this.agent===agent) return;
@@ -73,6 +74,7 @@ export class StepEditor {
       if (agent==='custom') {
         const {name,bin,args}=cliProfile(this.name.value(),this.bin.value(),this.args.value(),'');
         Object.assign(cli,{name,bin,args});
+        if (args.includes('{file}')) cli.file=this.file.value().trim();
       }
     }
     let io;
@@ -133,7 +135,9 @@ export class StepEditor {
         },false,`Copy ${p.name} executable and arguments. Step instructions stay unchanged.`)))))
       .child(row().child(div().w(155).child(field(this.name))).child(slot(field(this.bin))))
       .child(label('ARGUMENTS · JSON ARRAY OF STRINGS')).child(field(this.args))
-      .child(hint('Use one whole "{prompt}" argument. Optional: "{input}", "{output}", "{model}". No shell or secrets.',t.muted));
+      .child(hint('Use one whole "{prompt}" argument. Optional: "{input}", "{output}", "{model}", "{file}". No shell or secrets.',t.muted))
+      .when(this.args.value().includes('{file}'),el=>el.child(label('REFERENCE FILE · {file}')).child(field(this.file))
+        .child(hint('Saved with this step. Relative to the project on '+this.h.title+'. The previous artifact stays available as {input}.',t.muted)));
   }
   inputPanel(t) {
     const file=pathInput(this.inputKind);
@@ -175,8 +179,9 @@ export class StepEditor {
         .when(retry,el=>el.child(hint('The next step will use the new image. Choose an image-capable model or a CLI that writes a PNG, JPEG or WebP to {output}.',t.muted)))
         .child(v_flex().flex_shrink_0().gap(5)
           .child(row().child(slot(label('STEP INSTRUCTIONS')))
+            .child(copyButton(this,'copy-instructions','Copy',()=>this.note.value()))
             .child(this.wand.button('step-rewrite',this.note,'step',1600,this.h,this.writer)))
-          .child(field(this.note,120,true))))
+          .child(field(this.note,186,true))))
       .when(Boolean(this.error),el=>el.child(text(this.error,t.blocked,11.5).flex_shrink_0().tooltip(this.error)))
       .child(row().flex_shrink_0().child(button('step-cancel','Cancel',()=>this.cancel())).child(slot(div()))
         .child(button('step-save',retry?'Retry with this generator':'Apply step',cx=>{

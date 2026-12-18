@@ -117,6 +117,10 @@ Select a card to inspect its status, focus or peek at a live terminal, or edit a
 - **Agents** shows independent agents and connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
 - **Back** returns to the underlying panel in overlay mode. Status comes from Herdr. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
 
+In **Flows** and **Pipelines**, select a run in the left list. **Hide runs** gives the graph more room. **Copy prompt** copies the full text, including line breaks. **Run again** opens a new Workshop draft with the original steps and prompt, even if the template has changed. Edit the prompt, then start the new run. In Workshop, **Expand** opens a full-page editor for the prompt or a stage’s instructions.
+
+**Archive** stops automatic advancement without closing terminals. Find the run under **Archived** and choose **Restore** to bring it back. Unfinished runs return paused. **Delete run** removes a finished or archived history record after confirmation. It does not delete output files or saved templates.
+
 ### Customize the team
 
 - **Edit team → Storyteller → + Add → Save roster** adds a fifth agent responsible for the story, character voices, dialogue, quest text and localization. Remove Designer first if you want four people instead. Storyteller is editable; it starts with edit and write tools subject to approval, without shell access.
@@ -147,7 +151,7 @@ A **step** is one agent’s assignment. Steps with the same number form a **stag
 4. **Apply step** changes the draft. **Save** creates a template; **Update** saves changes to an existing one. To make a separate version, change its name and choose **Duplicate**. The template keeps the steps and paths, not the task or run title.
 5. Enter the task, optionally [expand it with the wand](#draft-text-with-the-wand), then choose **Preview**, **Check setup** and **Start first stage**.
 
-For a custom CLI, use a trusted executable and a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Never put credentials in saved arguments. Flows with CLI or file settings cannot be converted into teams.
+For a custom CLI, use a trusted executable and a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Add `{file}` to pass a separate **Reference file** alongside the preceding artifact. Save a path relative to the project on the selected host. **Check setup** verifies that the file exists. Never put credentials in saved arguments. Flows with CLI or file settings cannot be converted into teams.
 
 ### Distributed flows
 
@@ -182,6 +186,14 @@ flowchart LR
 2. For a new pipeline, pick the first flow, then **+ Connect workflow** to add the next. Select a node to inspect its agents, edit a step, move the node or remove it.
 3. **Save** the pipeline to reuse its nodes, settings and workspace. Enter a task for this run. **Preview** shows the graph without starting agents. **Check setup** checks the machine, tools and explicit input paths.
 4. Choose **Start pipeline**. The pipeline’s **Auto** setting replaces the individual flows’ Auto and Loop settings. Keep **Mission Control** open for Auto; switching tabs is fine. A failed stage pauses automatic progress.
+
+In a flow or pipeline, choose **Run inputs** next to **Save**. Add, rename, reorder or remove fields and choose **Text**, **Count** (positive whole numbers), **Number** or **Yes / No**. Choose **Apply inputs**, then **Save** or **Update** to keep the defaults. Connecting a saved flow copies its inputs into the pipeline; existing pipeline fields with the same name take precedence.
+
+Edit values above the task for a single run. Every stage receives the named values with the prompt, so mention the field names in your step instructions. They appear in run history and in `prompt.md` for pipelines. Never enter secrets. **Run again** restores the previous values separately from the editable task. Keep any names required by custom tools, such as `Helmets`, `Armor`, `Pants` and `Boots` for the Mixamo Animator.
+
+In **Modular Kit · Mixamo**, open **Mixamo animations → 3D Animator** and set **Reference file** to a binary Mixamo FBX exported without skin or a ZIP of motion FBXs, e.g. `animations/My Game.zip`. The animator uses each motion file’s name as its clip name and skips character meshes in the pack. Choose **Apply step**, then **Update** to save the path. Duplicate the pipeline to keep separate settings for another game.
+
+The [Soldier example](examples/modular-kit/pipeline.js) uses `animations/Pro Rifle Pack.zip` by default. Supply your own Mixamo archive on the selected host. Copy `examples/modular-kit` to `octopus-tools/modular-kit` inside the project and run `npm install` there. Both equipment and character steps target **zero glTF errors**. From either step’s output folder, run `node ../../../octopus-tools/modular-kit/validate.mjs model.glb` to check the export with the Khronos validator. Warnings are reported separately.
 
 ### Retry a failed step
 
@@ -221,11 +233,19 @@ The original **+ 3D model flow** still works. Choose **Edit as staged flow** the
 
 Enter the object description and choose **Start first stage**. Keep Mission Control open for Auto. A read-only Codex planner writes the specification. AGY uses its built-in image generator and must return a new conversation artifact; its CLI does not expose a separate Nano Banana version selector. Codex receives the image itself, builds `model.mjs`, and runs `node export.mjs` inside its workspace-write sandbox. Octopus checks the exported `model.glb` for embedded geometry before reporting success. Collect the last report for the output paths. The flow stops on a missing reference or failed export. Review generated code before running it outside the sandbox.
 
+### Prompt to Rig
+
+For a rigged model from text alone, choose **Flows → Starter flows → Prompt to Rig**. Select a workspace with Three.js installed, describe the asset and its moving parts, and click **Check setup** then **Start first stage**. This flow uses Codex directly, without AGY, a reference image or an existing `model.glb`. For procedural canvas textures under Node, install `@napi-rs/canvas` in the workspace too.
+
+With Auto on, the Developer exports a static `model.glb` and the Rigger binds that exact file. Look for `prompt.md` in the run folder and `rigged.glb` in the Rigger’s subfolder. For a modular kit, the primary file contains one equipped set. Add an animation step separately if you want motion clips.
+
 ### Model to Rig and connected workflows
 
 Choose **Rig this model** on a completed model run, or **Starter flows → Model to Rig** and select **Latest model** or **Change input**. Use a static, self-contained GLB in the selected workspace. Describe what should move, then start the stage. Codex inspects the rest pose and writes a joint plan (`rig.json`). Octopus binds the meshes and checks the skeleton and weights before publishing `rigged.glb` in a new job folder. The input is unchanged. Rigging adds bones and skinning, not animation clips.
 
 ### Run titles and output folders
+
+Each pipeline saves the task you launch with in `octopus-output/<project_slug>_<run_id>/prompt.md`. This includes any edits you made after using the wand. Retries leave the original file untouched. The prompt is part of the run, not the reusable template. Keep secrets out of the task, especially if you share or sync the output folder.
 
 **Run title** defaults to a short title from the task. Override it before starting if the task is sensitive or the title is too broad. The title is not part of the saved template. Workshop and Mission Control show the readable title. On disk, project and step folders use lowercase words separated by underscores, followed by their original IDs: `octopus-output/bronze_crane_<run_id>/01_animator_<job_id>/`. Repeating a title never replaces an earlier run. **Rig this model** keeps the follow-up rig inside the model’s task folder. For an older completed run, **Organize outputs** copies its files into this structure without breaking old paths.
 

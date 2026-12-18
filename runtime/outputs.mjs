@@ -18,7 +18,7 @@ function ensureOutputRoot(root) {
 
 // Only new reservations require a slug. Named folders saved by earlier versions remain readable.
 const slugWithId=name=>typeof name==='string' && name.length<=100 && /^[a-z0-9]+(?:_[a-z0-9]+)*_[a-z0-9]{8,32}$/.test(name);
-export function reserve(root,folder,attach) {
+function createFolder(root,folder,attach) {
   if (!slugWithId(folder)) throw new Error('Invalid project slug or run ID.');
   ensureOutputRoot(root);
   const parent=directory(root,base);
@@ -37,6 +37,15 @@ export function reserve(root,folder,attach) {
   mkdirSync(join(parent,folder),{mode:0o700});
   writeFileSync(join(parent,folder,'.octopus'),'Octopus task\n',{flag:'wx',mode:0o600});
   return {folder};
+}
+
+export function reserve(root,{folder,attach,prompt}) {
+  const output=createFolder(root,folder,attach);
+  if (prompt!==undefined) {
+    const dir=join(root,base,output.folder,output.continuation || '');
+    writeFileSync(join(dir,'prompt.md'),prompt,{flag:'wx',mode:0o600});
+  }
+  return output;
 }
 
 export function jobDirectory(root,job,createDir=false,output) {
@@ -70,7 +79,7 @@ function copyTree(from,to) {
   }
 }
 
-export function organize(root,reports,{folder,jobs}) {
+export function organize(root,reports,{folder,jobs,prompt}) {
   const sources=jobs.map(({job,studio,files,stage,previous})=>{
     if (!validId(job) || !slugWithId(stage) || !stage.endsWith('_'+job)) throw new Error('Invalid completed job.');
     const from=previous ? jobDirectory(root,job,false,previous) : studio ? directory(root,job) : files ? jobDirectory(root,job) : null;
@@ -82,7 +91,7 @@ export function organize(root,reports,{folder,jobs}) {
     }
     return {job,from,stage,text};
   });
-  const output=reserve(root,folder);
+  const output=reserve(root,{folder,prompt});
   for (const {job,from,stage,text} of sources) {
     if (!from && !text) continue;
     const dir=jobDirectory(root,job,true,{...output,stage});

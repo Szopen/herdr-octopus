@@ -85,15 +85,25 @@ function outputPath(root, job, io, output) {
   return path;
 }
 
+function projectFile(root, value, kind) {
+  const parts = value.split(/[/\\]/);
+  if (!parts.every(portableName)) throw new Error('Artifact input must be a project-relative file without traversal.');
+  const name = parts.pop();
+  for (const part of parts) root = directory(root, part);
+  return artifact(join(root, name), kind);
+}
+
+function referencePath(root, cli) {
+  if (cli.agent !== 'custom' || !cli.args.includes('{file}')) return '';
+  if (typeof cli.file !== 'string' || !cli.file.trim()) throw new Error('Set a project-relative reference file for {file}.');
+  return projectFile(root, cli.file, 'file');
+}
+
 function inputPath(root, {source, job, cli}, io, deferred) {
   if (!artifactKinds.includes(io.input)) return '';
   let path;
   if (io.value) {
-    const parts = io.value.split(/[/\\]/);
-    if (!parts.every(portableName)) throw new Error('Artifact input must be a project-relative file without traversal.');
-    const name = parts.pop();
-    for (const part of parts) root = directory(root, part);
-    path = artifact(join(root, name), io.input);
+    path = projectFile(root, io.value, io.input);
   } else {
     if (deferred) return '';
     if (!source || source.job === job || source.io?.output !== io.input) {
@@ -166,7 +176,10 @@ function check(root, spec, io) {
   const {cli} = spec;
   if (!cli) return 'Artifacts ready.';
   const bin = executable(cli.agent === 'custom' ? cli.bin : cli.agent);
-  if (cli.agent === 'custom') return `${cli.name} executable ready.`;
+  if (cli.agent === 'custom') {
+    referencePath(root, cli);
+    return `${cli.name} executable ready.`;
+  }
   if (cli.agent === 'codex') query(root, bin, 'login', 'status');
   const catalog = modelCatalog(root, cli.agent, bin), model = cli.model.trim();
   if (!catalog.length) throw new Error(`No ${cli.agent === 'agy' ? 'AGY' : 'Codex'} models. Check login.`);
@@ -230,6 +243,7 @@ async function run(root, spec, io, task) {
   if (!spec.cli || !task?.trim()) throw new Error('Batch run requires a CLI and task.');
   const {cli, role, brief} = spec;
   const bin = executable(cli.agent === 'custom' ? cli.bin : cli.agent);
+  const file = referencePath(root, cli);
   const {dir,input,output,agyImage,instructions} = prepare(root, spec, io);
   const prompt = [role && `Role: ${role}`, brief && `Stage brief:\n${brief}`, instructions, task].filter(Boolean).join('\n\n');
   let reply;
@@ -260,7 +274,7 @@ async function run(root, spec, io, task) {
       copyFileSync(file, output || join(dir, `reference.${ext}`), constants.COPYFILE_EXCL);
     }
   } else {
-    const tokens = {'{prompt}':prompt, '{input}':input, '{output}':output, '{model}':cli.model};
+    const tokens = {'{prompt}':prompt, '{input}':input, '{output}':output, '{model}':cli.model, '{file}':file};
     reply = await invoke(spec.output && dir ? dir : root, bin, cli.args.map(arg => Object.hasOwn(tokens, arg) ? tokens[arg] : arg));
   }
   const path = outputPath(root, spec.job, io, spec.output);
@@ -278,7 +292,7 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
   try {
     spec = JSON.parse(raw);
     const root = realpathSync(process.cwd());
-    if (action === 'reserve') console.log(JSON.stringify(reserve(root,spec.folder,spec.attach)));
+    if (action === 'reserve') console.log(JSON.stringify(reserve(root,spec)));
     else if (action === 'organize') console.log(JSON.stringify(organize(root,reports,spec)));
     else if (action === 'models') {
       console.log(JSON.stringify([...new Set(modelCatalog(root, spec?.cli?.agent).map(model => model.slug))]));

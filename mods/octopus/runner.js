@@ -21,11 +21,22 @@ export function liveFor(job, list = terminals()) {
 // A revision covers both the stage and user edits made while a report or a model check is in flight.
 export function saveRun(flow, completed) {
   const others = history().filter(x => x.id !== flow.id);
-  const recent = others.filter(x => x.closed);
-  if (completed) recent.unshift({...completed, id:uid(), closed:true, finished:true});
+  // Bound automatic loop snapshots, never evict a run the user chose to archive.
+  const archived = others.filter(x => x.closed);
+  if (completed) archived.unshift({...completed, id:uid(), closed:true, finished:true, cycleSnapshot:true});
   const next = {...flow, revision:uid()};
-  setShared('octopus.history', [next, ...others.filter(x => !x.closed), ...recent.slice(0,11)]);
+  let snapshots=0;
+  setShared('octopus.history', [next, ...others.filter(x => !x.closed), ...archived.filter(x=>!x.cycleSnapshot || ++snapshots<=11)]);
   return next;
+}
+export function changeRunHistory(id,action) {
+  const flow=runById(id);
+  if (!flow) return;
+  if (action==='archive' && !flow.closed) saveRun({...flow,closed:true});
+  if (action==='restore' && flow.closed) saveRun({...flow,closed:false,cycleSnapshot:false,paused:!flow.finished});
+  if (action==='delete' && (flow.closed || flow.finished)) {
+    setShared('octopus.history',history().filter(f=>f.id!==id));
+  }
 }
 export function pauseRun(id, issue = '') {
   const flow = runById(id);
@@ -55,7 +66,7 @@ export function canOrganize(flow) {
 
 async function taskFolders(flow,existing=false) {
   const title=runTitle(flow), folder=`${slug(title,'project')}_${flow.id}`, outputs={};
-  const targets=[...new Set(flow.steps.filter(hasOutput).map(s=>s.host))];
+  const targets=flow.pipeline ? [flow.host] : [...new Set(flow.steps.filter(hasOutput).map(s=>s.host))];
   await Promise.all(targets.map(async host=>{
     const h=hosts[host], first=flow.steps[0];
     const jobs=existing ? flow.rounds.flat().flatMap((j,i)=>{
@@ -63,7 +74,8 @@ async function taskFolders(flow,existing=false) {
       return [{job:j.id,stage:stageName(j,i,flow.cycle),previous:j.output,files:fileOutput(j.step),studio:Boolean(j.step.studio)}];
     }) : undefined;
     const attach=!existing && first.host===host && first.io?.rig ? first.io.value : undefined;
-    outputs[host]=await batchCall(h,flow.paths[host],exec,existing?'organize':'reserve',{folder,attach,jobs});
+    outputs[host]=await batchCall(h,flow.paths[host],exec,existing?'organize':'reserve',
+      {folder,attach,jobs,prompt:flow.pipeline || flow.steps.some(s=>s.host===host && s.io?.three) ? flow.task : undefined});
   }));
   return {...flow,title,outputs};
 }

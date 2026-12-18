@@ -2,9 +2,9 @@ import { View, PathBuilder, div, svg } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
 import { agents, checking, closeOverlay, machines, panes, props, run, setShared, shared, terminals, theme } from 'herdr';
 import { hosts } from './hosts.js';
-import { button, label, openWorkshop, row, slot, text } from './ui.js';
+import { button, copyButton, label, openWorkshop, row, slot, text } from './ui.js';
 import { snapshot } from './graph.js';
-import { pauseRun, startController } from './runner.js';
+import { changeRunHistory, pauseRun, startController } from './runner.js';
 
 const MOD = 'octopus-overview', TITLE = 'Mission Control', DECK_FLOW = 'octopus.deckFlow';
 
@@ -77,6 +77,8 @@ export default class Overview extends View {
       this.controller = startController(cx);
     }
     this.selected = {};
+    this.archived = {};
+    this.hideRuns = false;
     this.target = !this.draft && p.flowId;
     this.mode = this.draft ? 'preview' : this.teamDraft ? 'teams' : 'live';
   }
@@ -164,8 +166,8 @@ export default class Overview extends View {
       .when(Boolean(agent),el=>el.child(field('AGENT',agent)))
       .when(Boolean(project || path),el=>el.child(field('PROJECT',path || project)))
       .when(Boolean(address),el=>el.child(field('TERMINAL',address)))
-      .when(Boolean(task),el=>el.child(field('TASK',task)))
-      .when(Boolean(note),el=>el.child(field('STEP INSTRUCTIONS',note)))
+      .when(Boolean(task),el=>el.child(field('TASK',task)).child(copyButton(this,'copy-task-'+node.id,'Copy prompt',task)))
+      .when(Boolean(note),el=>el.child(field('STEP INSTRUCTIONS',note)).child(copyButton(this,'copy-note-'+node.id,'Copy instructions',note)))
       .when(Boolean(detail),el=>el.child(field(preview ? 'ROLE BRIEF' : 'TERMINAL TITLE',detail,t.muted)))
       .when(Boolean(error),el=>el.child(field('LAUNCH ERROR',error,t.blocked)));
   }
@@ -231,6 +233,57 @@ export default class Overview extends View {
         .child(label('WORKFLOW  /  '+selected.name))
         .child(this.stageCards(flow,t,selected.start,selected.count,`workflow-stages-${flow.id}-${selected.start}`)));
   }
+  selectRun(id) {
+    this.selected[this.mode]=id;
+    this.inspected=null;
+    this.workflow=null;
+    this.pendingAction=null;
+  }
+  runList(visible,total,selected,t) {
+    const mode=this.mode, archived=Boolean(this.archived[mode]);
+    const archivedCount=archived?visible.length:total-visible.length;
+    const filter=(value,title)=>button(value?'archived-runs':'recent-runs',title,()=>{
+      this.archived[mode]=value;
+      this.selectRun(null);
+    },archived===value);
+    return v_flex().flex_none().min_h(0).gap(8).rounded(12).p(10).bg(t.background)
+      .when(this.compact,el=>el.h(182)).when(!this.compact,el=>el.w(270).h_full())
+      .child(row().flex_none().child(filter(false,'Runs · '+(total-archivedCount))).child(filter(true,'Archived · '+archivedCount)))
+      .child(v_flex().id(mode+(archived?'-archive':'-runs')).min_h(0).flex_1().overflow_y_scrollbar().gap(5)
+        .children(visible.map(f=>{
+          const current=f===selected, state=f.finished?'Finished':f.closed?'Archived':f.paused?'Paused':f.autoAdvance?'Auto':'Manual';
+          const detail=`${state}  ·  ${f.stage}/${f.columns.length}${f.loop?'  ·  Cycle '+f.cycle:''}`;
+          return v_flex().id('run-'+f.id).gap(4).p(9).rounded(8).flex_none().min_w(0).cursor_pointer()
+            .bg(current?t.selected:t.surface).border_1().border_color(current?t.accent:t.surface).hover(s=>s.bg(t.hover))
+            .tooltip([f.title,f.name,f.output].filter(Boolean).join('\n'))
+            .on_click((_e,cx)=>{this.selectRun(f.id);cx.notify();})
+            .child(text(f.title,t.foreground,12.5).font_medium())
+            .child(text(f.name,t.muted,11.5))
+            .child(row().child(slot(text(detail,f.paused&&!f.closed?t.blocked:t.accent,11)))
+              .child(text('#'+f.id.slice(-6),t.dim,11)));
+        })));
+  }
+  historyActions(flow,t) {
+    const {id,closed,finished}=flow;
+    const apply=action=>{
+      changeRunHistory(id,action);
+      if (action==='restore') this.archived[this.mode]=false;
+      this.selectRun(action==='restore'?id:null);
+    };
+    if (this.pendingAction?.id===id) {
+      const action=this.pendingAction.action, deleting=action==='delete';
+      return row().flex_wrap()
+        .child(paragraph(deleting?'Delete this run record only? Files, templates and terminals will stay.':
+          'Archive this run? Auto stops. Running terminals stay open.',t.blocked))
+        .child(button('cancel-'+id,'Cancel',()=>{this.pendingAction=null;}))
+        .child(button('confirm-'+id,deleting?'Confirm delete':'Confirm archive',()=>apply(action),true));
+    }
+    return row().flex_wrap()
+      .child(button('rerun-'+id,'Run again',()=>this.workshop({flowId:id,rerun:true}),true,'Edit the prompt in a new draft before starting'))
+      .when(!closed,el=>el.child(button('archive-'+id,'Archive',()=>{this.pendingAction={id,action:'archive'};})))
+      .when(Boolean(closed),el=>el.child(button('restore-'+id,'Restore',()=>apply('restore'),false,'Unfinished runs return paused')))
+      .when(Boolean(closed || finished),el=>el.child(button('delete-'+id,'Delete run',()=>{this.pendingAction={id,action:'delete'};},false,'Remove only this history record')));
+  }
   flow(flow,t) {
     const {id,columns,stage,closed,preview,autoAdvance,loop,cycle,paused,finished,issue,pipeline} = flow;
     const info = v_flex().gap(6)
@@ -247,7 +300,11 @@ export default class Overview extends View {
           .when(!closed && !finished,bar=>bar.child(pill(t,paused?'Paused':'Active',paused?t.blocked:t.working)))))
       .when(flow.title!==flow.name,el=>el.child(text(flow.name,t.muted,11.5)))
       .when(Boolean(flow.output),el=>el.child(text(flow.output,t.accent,11.5).tooltip(flow.output)))
-      .when(Boolean(flow.task),el=>el.child(text(flow.task,t.muted).tooltip(flow.task)))
+      .when(Boolean(flow.task),el=>el
+        .child(row().flex_wrap().child(label('PROMPT')).child(copyButton(this,'copy-prompt-'+id,'Copy prompt',flow.task))
+          .when(!preview && this.mode!=='live',bar=>bar.child(this.historyActions(flow,t))))
+        .child(div().id('prompt-'+id).max_h(136).min_w(0).overflow_y_scrollbar().rounded(7).bg(t.surface).p(10)
+          .child(paragraph(flow.task,t.foreground))))
       .when(Boolean(issue),el=>el.child(paragraph(issue,t.blocked)))
       .when(!closed && !finished && autoAdvance,el=>el.child(text('Keep the Mission Control tab open for Auto.',t.muted,11.5)));
     const actions = preview ? null : row().flex_none()
@@ -288,23 +345,25 @@ export default class Overview extends View {
       terminals(),agents(),machines(),this.draft,panes());
     const target=!this.overlay && shared(DECK_FLOW), flowId=target || this.target;
     if (flowId) {
-      this.mode=flows.find(f=>f.id===flowId)?.pipeline?'pipelines':'flows';
-      this.selected[this.mode]=flowId;this.inspected=null;this.workflow=null;this.target=null;
+      const run=flows.find(f=>f.id===flowId);
+      this.mode=run?.pipeline?'pipelines':'flows';
+      this.archived[this.mode]=Boolean(run?.closed);
+      this.selectRun(flowId);this.target=null;
       if (target) setShared(DECK_FLOW,null);
     }
     const pipelines=flows.reduce((n,f)=>n+(f.pipeline?1:0),0), items=[];
-    let selected;
+    const browsing=this.mode==='flows' || this.mode==='pipelines';
+    let selected,list;
     if (this.mode==='preview' && preview) items.push(this.flow(preview,t));
-    if (this.mode==='flows' || this.mode==='pipelines') {
+    if (browsing) {
       const mode=this.mode, runs=flows.filter(f=>Boolean(f.pipeline)===(mode==='pipelines'));
-      selected=runs.find(f=>f.id===this.selected[mode]) || runs[0];
-      if (selected) {
-        items.push(row().h(38).flex_none().id('runs').overflow_x_scrollbar().children(runs.map(f=>
-          button('run-'+f.id,(f.closed?'Archived · ':'')+f.title+(f.loop?' · Cycle '+f.cycle:''),()=>{
-            this.selected[mode]=f.id;this.inspected=null;this.workflow=null;
-          },selected===f,f.task))));
-        items.push(this.flow(selected,t));
-      }
+      const visible=runs.filter(f=>Boolean(f.closed)===Boolean(this.archived[mode]));
+      selected=visible.find(f=>f.id===this.selected[mode]) || visible[0];
+      if (selected?.id!==this.selected[mode]) this.selectRun(selected?.id);
+      if (!this.hideRuns) list=this.runList(visible,runs.length,selected,t);
+      if (selected) items.push(this.flow(selected,t));
+      else if (this.archived[mode]) items.push(paragraph('No archived runs.',t.muted));
+      else if (runs.length) items.push(paragraph('All runs are archived. Choose Archived in the run list to see them.',t.muted));
     }
     if (this.mode==='live') {
       for (const f of flows) if (!f.closed || f.columns.some(g=>g.some(n=>n.address))) items.push(this.flow(f,t));
@@ -331,7 +390,8 @@ export default class Overview extends View {
     const boards=v_flex().id('boards-'+this.mode).flex_1().min_h(0).min_w(0).overflow_y_scrollbar().gap(12)
       .when(!items.length,el=>el.child(div().p(18).child(paragraph(empty,t.muted)))).children(items);
     const content=(this.compact?v_flex():h_flex()).gap(12).flex_1().min_h(0).min_w(0)
-      .child(boards).when(!this.compact || Boolean(this.inspectedNode),el=>el.child(this.inspect(this.inspectedNode,t)));
+      .when(Boolean(list),el=>el.child(list))
+      .child(boards).when((!this.compact && !browsing) || Boolean(this.inspectedNode),el=>el.child(this.inspect(this.inspectedNode,t)));
     return v_flex().id('mission-control').size_full().min_w(0).bg(t.popover).p(16).gap(11).text_color(t.foreground).text_size(12)
       .on_size_change(({width},cx)=>{
         const compact=width<870;
@@ -351,8 +411,9 @@ export default class Overview extends View {
       .child(row().flex_wrap().flex_none().children([['live','Live overview'],['teams',this.teamDraft?'Agents · Team preview':'Agents'],
         ['flows','Flows · '+(flows.length-pipelines)],['pipelines','Pipelines · '+pipelines],
         ...(preview?[['preview',preview.pipeline?'Pipeline preview':'Flow preview']]:[])].map(([key,title])=>button('view-'+key,title,()=>{
-          this.mode=key;this.inspected=null;this.workflow=null;
-        },this.mode===key))))
+          this.mode=key;this.selectRun(this.selected[key]);
+        },this.mode===key)))
+        .when(browsing,el=>el.child(button('toggle-runs',this.hideRuns?'Show runs':'Hide runs',()=>{this.hideRuns=!this.hideRuns;}))))
       .child(content)
       .child(text(arrows,t.muted,11.5));
   }

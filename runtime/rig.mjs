@@ -390,8 +390,16 @@ function distanceWeights(chosen, joints) {
   const segments = chosen.map(id => {
     const {position:p,tip = p} = joints[id], dx = tip[0]-p[0], dy = tip[1]-p[1], dz = tip[2]-p[2];
     const len = dx*dx + dy*dy + dz*dz;
-    return {id, x:p[0], y:p[1], z:p[2], dx, dy, dz, len};
+    return {id, x:p[0], y:p[1], z:p[2], dx, dy, dz, len, start:false, end:false};
   });
+  // Mark only shared hinges. Isolated segments and pivot-only joints keep their radial falloff.
+  const byName = new Map(segments.map(s => [joints[s.id].name, s]));
+  for (const s of segments) {
+    const child = joints[s.id], parent = byName.get(child.parent);
+    if (s.len && parent?.len && joints[parent.id].tip.every((x,k) => x === child.position[k])) {
+      parent.end = s.start = true;
+    }
+  }
   let span = 0;
   const p = joints[chosen[0]].position;
   for (const {x,y,z} of segments) span = Math.max(span, (x-p[0])**2 + (y-p[1])**2 + (z-p[2])**2);
@@ -402,8 +410,15 @@ function distanceWeights(chosen, joints) {
     ids.fill(0);
     for (const s of segments) {
       const px = x - s.x, py = y - s.y, pz = z - s.z;
-      const t = s.len > 0 ? Math.max(0, Math.min(1, (px*s.dx + py*s.dy + pz*s.dz) / s.len)) : 0;
-      const d = (px-t*s.dx)**2 + (py-t*s.dy)**2 + (pz-t*s.dz)**2;
+      const projection = s.len ? (px*s.dx + py*s.dy + pz*s.dz) / s.len : 0;
+      const t = Math.max(0, Math.min(1, projection));
+      let d = (px-t*s.dx)**2 + (py-t*s.dy)**2 + (pz-t*s.dz)**2;
+      if ((projection < 0 && s.start) || (projection > 1 && s.end)) {
+        // A round cap changes distance only quadratically across a bend, leaving
+        // narrow cuffs near 50/50. Taper the cap: (radial + axial overshoot)^2.
+        const axial2 = (projection-t)**2 * s.len;
+        d += 2 * Math.sqrt(axial2 * Math.max(0, d-axial2));
+      }
       if (d >= distances[3]) continue;
       let n = 3;
       while (n > 0 && d < distances[n-1]) {

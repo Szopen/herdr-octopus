@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { adapters } from '../runtime/agents/index.mjs';
 
 // The mods run in Herdr, which provides gpui-kit, gpui-base and herdr. These stand-ins record what a render
@@ -42,7 +43,7 @@ export const theme = () => new Proxy({}, { get: (_, key) => String(key) });
 export const shared = key => world.shared.get(key);
 export const setShared = (key, value) => { world.shared.set(key, structuredClone(value)); };
 export const exec = (bin,args,...rest) => {
-  if (args.at(-2)==='reserve') return {code:0,stdout:JSON.stringify({folder:JSON.parse(args.at(-1)).folder})};
+  if (args.at(-2)==='reserve' && !world.realReserve) return {code:0,stdout:JSON.stringify({folder:JSON.parse(args.at(-1)).folder})};
   return world.exec(bin,args,...rest);
 };
 export const knownAgents = async () => world.known;
@@ -67,6 +68,8 @@ const meta = await readFile(new URL('../runtime/agents/meta.mjs',import.meta.url
 // that can ask only before writes and cannot load selected skills only.
 const octopus = join(dir,'octopus'), fleet = join(dir,'fleet');
 await cp(new URL('../mods/octopus/',import.meta.url),octopus,{recursive:true});
+await cp(new URL('../mods/octopus-overview/main.js',import.meta.url),join(octopus,'overview.js'));
+await cp(new URL('../mods/octopus-overview/graph.js',import.meta.url),join(octopus,'graph.js'));
 await writeFile(join(octopus,'agents.js'),meta+`\nagents.lite = {...agents.claude, id:'lite', title:'Lite', approvals:['write']};\nagentIds.push('lite');\n`);
 await cp(new URL('../runtime/roles.mjs',import.meta.url),join(octopus,'roles.js'));
 await mkdir(fleet);
@@ -77,7 +80,7 @@ for (const folder of [octopus, fleet]) {
   await writeFile(join(folder,'hosts.js'),`export const hosts=${JSON.stringify([host])}, projects=[];`);
 }
 const load = (folder, file) => import(pathToFileURL(join(folder,file)).href);
-const { screen, reset } = await import(pathToFileURL(join(dir,'node_modules','gpui-kit','index.js')).href);
+const { screen, reset, el:screenElement } = await import(pathToFileURL(join(dir,'node_modules','gpui-kit','index.js')).href);
 const { world } = await import(pathToFileURL(join(dir,'node_modules','herdr','index.js')).href);
 const { hosts } = await load(octopus,'hosts.js');
 const { roles } = await load(octopus,'roles.js');
@@ -88,6 +91,7 @@ const profiles = await load(octopus,'profiles.js');
 const { ModelPicker } = await load(octopus,'model-picker.js');
 const { ProfileEditor } = await load(octopus,'profile-editor.js');
 const { default: Workshop } = await load(octopus,'main.js');
+const { default: Overview } = await load(octopus,'overview.js');
 const { openWorkshop } = await load(octopus,'ui.js');
 const fleetMod = await load(fleet,'main.js');
 
@@ -461,6 +465,100 @@ function flowFixture(t) {
   return {editor,launches,current,report,timer,advance:async()=>{timer();await settle();}};
 }
 
+function mission(t,id) {
+  const window=globalThis.window;
+  globalThis.window={paint_path:()=>screenElement()};
+  const deck=new Overview();
+  world.props={overlay:'preview',flowId:id};
+  deck.init({},cx);
+  world.props={};
+  t.after(()=>{deck.close();if (window===undefined) delete globalThis.window;else globalThis.window=window;});
+  return deck;
+}
+
+test('history actions preserve selection, separate archives and never resume Auto on restore',async t=>{
+  const {editor,current,advance,launches,report}=flowFixture(t);
+  await click(editor,'run');
+  const original=current(),id=original.id;
+  const other={...original,id:'another',task:'A different prompt',finished:true};
+  const older=Array.from({length:13},(_,i)=>({...other,id:'saved-'+i,closed:true}));
+  world.shared.set('octopus.history',[other,original,...older]);
+  const deck=mission(t,id);
+  await click(deck,'toggle-runs');
+  assert.ok(!render(deck).handlers.has('run-another'));
+  assert.ok(shows(deck,original.task));
+  await click(deck,'toggle-runs');
+  await click(deck,'run-another');
+  assert.ok(shows(deck,other.task));
+  await click(deck,'delete-another');
+  await click(deck,'run-'+id);
+  assert.ok(!render(deck).handlers.has('confirm-another'));
+  assert.ok(!render(deck).handlers.has('delete-'+id));
+  await click(deck,'archive-'+id);
+  await click(deck,'cancel-'+id);
+  assert.ok(!current().closed);
+  await click(deck,'archive-'+id);
+  await click(deck,'confirm-'+id);
+  assert.ok(current().closed);
+  assert.ok(!render(deck).handlers.has('run-'+id));
+  await click(deck,'archived-runs');
+  assert.ok(render(deck).handlers.has('run-saved-12'));
+  await click(deck,'restore-'+id);
+  report(0,'One');report(1,'Two');await advance();
+  assert.equal(launches.length,2);
+  assert.ok(!current().closed && current().paused);
+  await click(deck,'run-another');
+  await click(deck,'delete-another');
+  await click(deck,'confirm-another');
+  assert.equal(runById(other.id),undefined);
+  assert.equal(current().id,id);
+  assert.ok(shows(deck,original.task));
+});
+
+for (const pipeline of [false,true]) test(`rerun a ${pipeline?'pipeline':'flow'} from a frozen run without editing the original or auto-launching`,async t=>{
+  const {editor,current,launches}=flowFixture(t);
+  if (pipeline) {
+    await click(editor,'pipelines');
+    await click(editor,'pipeline-empty');
+    editor.name.set_value('Two workflows');
+    editor.pipeline.add({name:'First',steps:[step(0,'plan')]});
+    editor.pipeline.add({name:'Second',steps:[step(0,'reviewer')]});
+  } else {
+    await click(editor,'expand-note1');
+    editor.lines[1].note.set_value('Read all changes.\nReport issues.');
+    await click(editor,'text-done');
+  }
+  const prompt='First line\n\n  Keep formatting <asset> & ölçü.';
+  editor.task.set_value(prompt);
+  await click(editor,'save');
+  await click(editor,'run');
+  const original=structuredClone(current()),id=original.id,started=launches.length;
+  const deck=mission(t,id);
+  let copied;
+  render(deck).handlers.get('copy-prompt-'+id)(null,{...cx,write_to_clipboard:value=>{copied=value;}});
+  assert.equal(copied,prompt);
+  world.shared.set(pipeline?'octopus.pipelines':'octopus.recipes',[]);
+  await click(deck,'rerun-'+id);
+  world.props=world.runs.at(-1)[1].props;
+  const copy=new Workshop();copy.init({},cx);await settle();t.after(()=>copy.close());
+  assert.equal(copy.task.value(),prompt);
+  assert.equal(copy.runName.value(),'');
+  assert.equal(copy.current,null);
+  assert.ok(!copy.source);
+  assert.deepEqual(copy.config().steps,original.steps);
+  if (pipeline) assert.deepEqual(copy.config().pipeline.nodes,original.pipeline.nodes);
+  else assert.equal(copy.lines[1].note.value(),'Read all changes.\nReport issues.');
+  await click(copy,'expand-task');
+  copy.task.set_value('New task only');
+  await click(copy,'text-done');
+  assert.equal(launches.length,started);
+  await click(copy,'run');
+  assert.notEqual(copy.current,id);
+  assert.equal(runById(copy.current).task,'New task only');
+  assert.match(launches.at(-1),/Task: New task only/);
+  assert.deepEqual(runById(id),original);
+});
+
 test('studio presets retain edits and independent copies without saving the per-run brief',async t=>{
   const {editor}=flowFixture(t);
   await click(editor,'new-studio');
@@ -513,9 +611,15 @@ test('editing a studio preset as ordinary stages leaves its original and task se
   await click(editor,'step-save');
   assert.match(editor.stepEditor.error,/requires a file input/);
   await click(editor,'step-input-glb');
+  editor.stepEditor.args.set_value('["{input}","{file}","{prompt}"]');
+  editor.stepEditor.file.set_value('../outside.zip');
+  await click(editor,'step-save');
+  assert.match(editor.stepEditor.error,/project-relative reference file/);
+  editor.stepEditor.file.set_value('animations/My Game.zip');
   await click(editor,'step-save');
   await click(editor,'save');
   const [staged,legacy]=world.shared.get('octopus.recipes');
+  assert.equal(staged.steps[3].cli.file,'animations/My Game.zip');
   assert.deepEqual(legacy,original);
   assert.notEqual(staged.id,legacy.id);
   assert.equal(staged.steps.some(s=>s.studio),false);
@@ -917,6 +1021,36 @@ test('customized pipeline nodes keep local edits and show the new saved count un
   assert.equal(editor.config().steps[1].note,'');
 });
 
+test('a text-only pipeline records the expanded task before dispatch and leaves it intact on retry',async t=>{
+  const {editor,current,launches}=flowFixture(t);
+  const task='Çizim için plan hazırla.\\n\\n**Ölçü:** 128 × 128';
+  await click(editor,'pipelines');
+  await click(editor,'pipeline-empty');
+  editor.dirs[0].set_value(dir);
+  editor.name.set_value('Concept review');
+  editor.runName.set_value('Private title');
+  editor.pipeline.add({name:'First',steps:[step(0,'plan')]});
+  editor.pipeline.add({name:'Second',steps:[step(0,'reviewer')]});
+  editor.task.set_value('Plan hazırla');
+  const exec=world.exec;
+  world.exec=()=>reply({text:task});
+  await click(editor,'task');
+  world.realReserve=true;
+  t.after(()=>{delete world.realReserve;});
+  const batch=fileURLToPath(new URL('../runtime/batch.mjs',import.meta.url));
+  world.exec=(bin,args,opts)=>args.at(-2)==='reserve'
+    ? {code:0,stdout:execFileSync(process.execPath,[batch,...args.slice(-2)],{cwd:opts.cwd,encoding:'utf8'})}
+    : exec(bin,args,opts);
+  await click(editor,'run');
+  const flow=current();
+  const file=join(dir,'octopus-output',flow.outputs[0].folder,'prompt.md');
+  assert.equal(await readFile(file,'utf8'),task);
+  await click(editor,'pause-auto');
+  await click(editor,'retry-'+flow.rounds[0][0].id);
+  assert.equal(launches.length,2);
+  assert.equal(await readFile(file,'utf8'),task);
+});
+
 test('a paused pipeline from before retry support can rerun AGY and switch generators without repeating the planner',async t=>{
   const {editor,report,advance,current}=flowFixture(t);
   const calls=[];
@@ -1014,6 +1148,33 @@ test('resuming in another tab invalidates a retry still checking the model',asyn
   assert.match(editor.message,/Run changed/);
 });
 
+test('Prompt to Rig goes directly from text to the generated Three.js GLB to skinning without an image or local input',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  const calls=[];
+  world.exec=(bin,args)=>{
+    if(args.at(-2)==='check') return {code:0,stdout:'Ready'};
+    calls.push({spec:JSON.parse(args.at(-2)),prompt:args.at(-1)});
+    return reply({address:'t'+calls.length,state:'live'});
+  };
+  await click(editor,'rprompt-rig');
+  editor.task.set_value('A modular scout in a rest pose.');
+  await click(editor,'save');
+  await click(editor,'run');
+  assert.equal(calls[0].spec.io.three,true);
+  assert.equal(calls[0].spec.io.input,'task');
+  assert.match(calls[0].prompt,/modular scout/);
+  report(0,'Pivots at shoulders and knees');await advance();
+  assert.equal(calls[1].spec.source.job,calls[0].spec.job);
+  assert.equal(calls[1].spec.source.io.filename,'model.glb');
+  assert.equal(calls[1].spec.io.value,'');
+  assert.equal(calls[1].spec.io.rig,true);
+  assert.equal(calls[1].spec.io.filename,'rigged.glb');
+  assert.match(calls[1].prompt,/Pivots at shoulders/);
+  report(0,'Rig ready');await advance();
+  assert.equal(current().finished,true);
+  assert.equal(calls.length,2);
+});
+
 test('Auto sends the actual output of the last modeling job to the rig workflow only after success',async t=>{
   const {editor,current,report,advance}=flowFixture(t);
   const calls=[];
@@ -1074,6 +1235,119 @@ test('a new flow and a blank pipeline advance without manual collection or inher
   assert.match(launches[3],/Automatic handoff[\s\S]*Pipeline plan$/);
   report(0,'Reviewed');await advance();
   assert.equal(current().finished,true);
+});
+
+test('flow input edits validate names and types, persist defaults and restore typed run overrides',async t=>{
+  const {editor,launches,current}=flowFixture(t);
+  await click(editor,'edit-inputs');
+  const add=async (name,value)=>{
+    await click(editor,'input-add');
+    const field=editor.inputEditor.fields.at(-1);
+    field.key.set_value(name);
+    field.state.set_value(value);
+    return field;
+  };
+  const topic=await add('Topic','Design');
+  const scale=await add(' topic ','1.5');
+  await click(editor,'input-number-1');
+  await click(editor,'input-apply');
+  assert.match(editor.inputEditor.error,/Duplicate/);
+  scale.key.set_value('Scale');
+  scale.state.set_value('NaN');
+  await click(editor,'input-apply');
+  assert.match(editor.inputEditor.error,/Scale/);
+  scale.state.set_value('-1.25');
+  topic.key.set_value('Subject');
+  await add('Review','');
+  await click(editor,'input-toggle-2');
+  await click(editor,'input-up-2');
+  await click(editor,'input-apply');
+  await click(editor,'save');
+  const saved=world.shared.get('octopus.recipes')[0];
+  assert.deepEqual(saved.inputs.map(f=>[f.name,f.value]),[['Subject','Design'],['Review',false],['Scale',-1.25]]);
+  await click(editor,'r'+saved.id);
+  await click(editor,'edit-inputs');
+  await click(editor,'input-remove-1');
+  await click(editor,'input-cancel');
+  assert.deepEqual(editor.config().inputs,saved.inputs);
+  await click(editor,'input-toggle-1',true);
+  editor.runInputs.fields[0].state.set_value('UI "review"');
+  editor.task.set_value('Check the results');
+  await click(editor,'run');
+  const data={Subject:'UI "review"',Review:true,Scale:-1.25};
+  assert.equal(current().task,`Run inputs: ${JSON.stringify(data)}\n\nCheck the results`);
+  assert.ok(launches.every(prompt=>prompt.includes(current().task)));
+  await click(editor,'clone');
+  assert.equal(editor.task.value(),'Check the results');
+  assert.equal(editor.config().inputs[1].value,true);
+  assert.equal(saved.inputs[1].value,false);
+});
+
+test('connected flows copy fields once and allow independent pipeline changes and removal',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'edit-inputs');
+  await click(editor,'input-add');
+  await click(editor,'input-count-0');
+  editor.inputEditor.fields[0].key.set_value('Versions');
+  editor.inputEditor.fields[0].state.set_value('2');
+  await click(editor,'input-apply');
+  await click(editor,'save');
+  await click(editor,'pipelines');
+  await click(editor,'pipeline-empty');
+  editor.name.set_value('Combined');
+  await click(editor,'pipeline-recipe2');
+  editor.runInputs.fields[0].state.set_value('7');
+  await click(editor,'pipeline-add');
+  await click(editor,'pipeline-recipe2');
+  assert.deepEqual(editor.config().inputs,[{name:'Versions',value:7}]);
+  await click(editor,'edit-inputs');
+  editor.inputEditor.fields[0].key.set_value('Options');
+  await click(editor,'input-apply');
+  await click(editor,'save');
+  const id=editor.source;
+  await click(editor,'pipeline-'+id);
+  assert.deepEqual(editor.config().inputs,[{name:'Options',value:7}]);
+  await click(editor,'edit-inputs');
+  await click(editor,'input-remove-0');
+  await click(editor,'input-apply');
+  await click(editor,'save');
+  await click(editor,'pipeline-'+id);
+  assert.equal(editor.config().inputs,undefined);
+  assert.deepEqual(world.shared.get('octopus.recipes')[0].inputs,[{name:'Versions',value:2}]);
+});
+
+test('per-run quantities stay frozen across handoffs, drafts and reruns',async t=>{
+  const {editor,launches,current,report,advance}=flowFixture(t);
+  editor.openPipeline({name:'Kit',host:0,paths:[dir],inputs:[
+    {name:'Helmets',value:3},{name:'Armor',value:2},{name:'Pants',value:1},{name:'Boots',value:4}
+  ],nodes:[{name:'Plan',steps:[step(0,'manager')]},{name:'Animate',steps:[step(0,'developer')]}]});
+  await click(editor,'save');
+  const saved=world.shared.get('octopus.pipelines')[0];
+  editor.task.set_value('Create a mountain scout');
+  for (const bad of ['','0','-1','2.5']) {
+    editor.runInputs.fields[0].state.set_value(bad);
+    await click(editor,'run');
+    assert.match(editor.message,/Helmets/);
+  }
+  assert.equal(launches.length,0);
+  editor.runInputs.fields[0].state.set_value('5');
+  await click(editor,'flow-mode');await click(editor,'pipelines');
+  await click(editor,'run');
+  const task='Run inputs: {"Helmets":5,"Armor":2,"Pants":1,"Boots":4}\n\nCreate a mountain scout';
+  assert.equal(current().task,task);
+  assert.match(current().title,/Mountain Scout/);
+  report(0,'Proceed');await advance();
+  assert.equal(launches.length,2);
+  assert.ok(launches.every(prompt=>prompt.includes(task)));
+  assert.equal(saved.inputs[0].value,3);
+  await click(editor,'clone');
+  assert.equal(editor.task.value(),'Create a mountain scout');
+  assert.equal(editor.runInputs.fields[0].state.value(),'5');
+  editor.task.set_value('New scout');
+  await click(editor,'run');
+  assert.equal(current().task.split('Run inputs:').length,2);
+  assert.match(current().task,/"Helmets":5/);
+  assert.doesNotMatch(current().task,/mountain/);
 });
 
 test('a manual pipeline keeps its final node open until every report is final',async t=>{

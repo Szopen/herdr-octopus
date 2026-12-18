@@ -40,6 +40,20 @@ export function rigRecipe(host,value='model.glb') {
       type,cli:{agent:'codex',model:'gpt-6.3-astra'},io:{input:'glb',value,output:'glb',filename:'rigged.glb',three:false,rig:true}},
   ]};
 }
+// No image generator or project-relative source GLB. Both steps run in the same workspace.
+export function promptToRigRecipe(host) {
+  const rig=rigRecipe(host,'');
+  const developer=step(host,'developer',
+    'Build the requested original 3D asset directly from the task with procedural Three.js. Do not call an image service. '+
+    'Deliver a self-contained static rest pose, Y up, facing +Z, grounded at y=0. Use named anatomical groups and separate moving parts. '+
+    'For a modular kit keep a shared origin; export one equipped set as model.glb, not overlapping variants. Keep any additional requested parts, preview and source alongside it. '+
+    'For CanvasTexture under Node use @napi-rs/canvas if installed (globalThis.OffscreenCanvas = Canvas); embed PNG textures. '+
+    'Leave skinning and animation out of model.glb. Report joint pivots in world space and which meshes should move together.');
+  return {...rig,name:'Prompt to Rig',steps:[
+    {...developer,cli:{...rig.steps[0].cli},io:{input:'task',value:'',output:'glb',filename:'model.glb',three:true}},
+    rig.steps[0]
+  ]};
+}
 export function studioCommand(h,...args) {
   const cmd=[h.node,h.home+'/.herdr/octopus/model-studio.mjs',...args];
   return h.on ? ['/usr/bin/env','PATH='+h.path,...cmd] : cmd;

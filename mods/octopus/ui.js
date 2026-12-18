@@ -22,6 +22,15 @@ export function button(id, title, action, primary = false, tip = '') {
     .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).text_size(12).font_medium()
     .hover(s => s.opacity(0.76)).tooltip(tip || title).on_click((_e,cx) => { action(cx); cx.notify(); }).child(title);
 }
+export function copyButton(view,id,title,value) {
+  return button(id,view.copied?.id===id?'Copied':title,cx=>{
+    cx.write_to_clipboard(typeof value==='function' ? value() : value);
+    const token=view.copied={id};
+    cx.timer.after(1800,context=>{
+      if (view.copied===token) { view.copied=null;context.notify(); }
+    });
+  },false,title);
+}
 export const input = (value = '', placeholder = '') => InputState.new({ value, placeholder });
 export function field(state, height = 30, multiline = false) {
   const t = theme();

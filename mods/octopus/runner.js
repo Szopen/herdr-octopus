@@ -4,7 +4,7 @@ import { agentCommand, baseProfile } from './profiles.js';
 import { stages } from './stages.js';
 import { agentTitle } from './agents.js';
 import { roleName } from './roster.js';
-import { batchCall, batchCommand, cliTitle, fileOutput, needsRuntime, runTitle, sourceIndex, taskTitle } from './batch.js';
+import { batchCall, batchCommand, cliTitle, fileOutput, needsRuntime, outputPath, runTitle, sourceIndex } from './batch.js';
 
 export const uid = () => Date.now().toString(16) + Math.floor(Math.random() * 0x10000000).toString(16).padStart(7, '0');
 export const history = () => shared('octopus.history') || [];
@@ -37,37 +37,49 @@ const unchanged = flow => {
 };
 
 const hasOutput=s=>s.studio || s.cli || fileOutput(s);
-function stageName(step,index,cycle) {
-  const prefix=cycle>1 ? `Cycle ${cycle} - ` : '';
-  return prefix+(step.studio ? 'Studio' : `${String(index+1).padStart(2,'0')} - ${taskTitle(roleName(step),'Agent',true)}`);
+function slug(text,fallback) {
+  return text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu,'').replace(/ı/g,'i')
+    .replace(/[^a-z0-9]+/g,'_').slice(0,56).replace(/^_|_$/g,'') || fallback;
+}
+
+function stageName(job,index,cycle) {
+  const role=job.step.studio ? 'studio' : slug(roleName(job.step),'agent');
+  const iteration=cycle>1 ? `_cycle_${cycle}` : '';
+  return `${String(index+1).padStart(2,'0')}_${role}${iteration}_${job.id}`;
+}
+
+export function canOrganize(flow) {
+  return flow.finished && flow.rounds.some(group=>group.some(job=>
+    hasOutput(job.step) && !job.output?.stage.endsWith('_'+(job.step.studio ? flow.rounds[0][0].id : job.id))));
 }
 
 async function taskFolders(flow,existing=false) {
-  const title=runTitle(flow), outputs={};
+  const title=runTitle(flow), folder=`${slug(title,'project')}_${flow.id}`, outputs={};
   const targets=[...new Set(flow.steps.filter(hasOutput).map(s=>s.host))];
   await Promise.all(targets.map(async host=>{
     const h=hosts[host], first=flow.steps[0];
     const jobs=existing ? flow.rounds.flat().flatMap((j,i)=>{
       if (j.step.host!==host || !hasOutput(j.step) || (j.step.studio && i)) return [];
-      return [{job:j.id,stage:stageName(j.step,i,flow.cycle),files:fileOutput(j.step),studio:Boolean(j.step.studio)}];
+      return [{job:j.id,stage:stageName(j,i,flow.cycle),previous:j.output,files:fileOutput(j.step),studio:Boolean(j.step.studio)}];
     }) : undefined;
     const attach=!existing && first.host===host && first.io?.rig ? first.io.value : undefined;
-    outputs[host]=await batchCall(h,flow.paths[host],exec,existing?'organize':'reserve',{title,attach,jobs});
+    outputs[host]=await batchCall(h,flow.paths[host],exec,existing?'organize':'reserve',{folder,attach,jobs});
   }));
-  const primary=outputs[targets[0]];
-  return {...flow,title:primary && !primary.continuation ? primary.folder : title,outputs};
+  return {...flow,title,outputs};
 }
 
 export async function organizeRun(flow) {
-  if (!flow.finished || flow.outputs || !unchangedArchive(flow)) throw new Error('Reopen a completed run with legacy outputs.');
+  if (!canOrganize(flow) || !unchangedArchive(flow)) throw new Error('Reopen a completed run with legacy outputs.');
   const result=await taskFolders(flow,true);
   if (!unchangedArchive(flow)) throw new Error('The run changed during organization. Original files were kept.');
   let i=0;
   const rounds=flow.rounds.map(group=>group.map(job=>{
-    const stage=stageName(job.step,i++,flow.cycle);
+    const index=i++;
     if (!hasOutput(job.step)) return job;
+    const first=flow.rounds[0][0];
+    const stage=job.step.studio ? stageName(first,0,flow.cycle) : stageName(job,index,flow.cycle);
     const output={...result.outputs[job.step.host],stage};
-    const oldPath=job.step.studio ? flow.rounds[0][0].id : 'octopus-output/'+job.id;
+    const oldPath=job.oldPath || (job.output ? outputPath(job.output) : job.step.studio ? first.id : 'octopus-output/'+job.id);
     return {...job,output,oldPath};
   }));
   return saveRun({...result,rounds});
@@ -77,21 +89,58 @@ const unchangedArchive=flow=>{
   return current && current.revision===flow.revision;
 };
 
+export function canRetry(flow,job,live=terminals()) {
+  if (flow.closed || flow.finished || automatic(flow) || job.step.studio ||
+      !flow.rounds.at(-1).some(j=>j.id===job.id)) return false;
+  const terminal=liveFor(job,live);
+  return terminal?.status!=='working' && terminal?.status!=='blocked' &&
+    Boolean(job.address || job.error || Date.now()-flow.started>=100000);
+}
+
+export async function retryStep(flow,job,step=job.step) {
+  if (!unchanged(flow) || !canRetry(flow,job)) throw new Error('Run changed or agent still active. Review the current stage.');
+  const index=flow.rounds.at(-1).findIndex(j=>j.id===job.id);
+  let input=flow.stageInput;
+  if (!input) {
+    // Older runs did not save the handoff. Never read the failed attempt as its own input.
+    const previous=flow.rounds.at(-2);
+    const text=previous ? await collect(previous,readTextFile,true,exec) : '';
+    if (text===null) throw new Error('The preceding stage has no final report.');
+    input={text,auto:true};
+  }
+  return dispatch(flow,input,()=>false,{job,index,step});
+}
+
 export async function launchStage(flow, handoff, auto = false, stopped = () => false) {
-  const groups = stages(flow.steps), first = !flow.rounds.length;
-  const wrap = flow.rounds.length === groups.length;
+  return dispatch(flow,{text:handoff,auto},stopped);
+}
+
+async function dispatch(flow,input,stopped,retry) {
+  const {text:handoff,auto}=input;
+  const groups=stages(flow.steps), first=!flow.rounds.length;
+  const wrap=!retry && flow.rounds.length===groups.length;
   if (flow.closed || flow.finished || (wrap && !repeat(flow))) throw new Error('This run is complete.');
-  const group = groups[wrap ? 0 : flow.rounds.length];
-  const jobs = group.map(step => ({step, id:uid()}));
-  const previous=first || wrap ? [] : flow.rounds.at(-1);
+  const rounds=wrap ? [] : retry ? flow.rounds.slice(0,-1) : flow.rounds;
+  const group=groups[rounds.length];
+  const previous=rounds.at(-1) || [];
   const previousSteps=previous.map(j=>j.step);
-  if (first || !flow.steps[0].studio) await preflight(first ? flow.steps : group, flow.paths, exec, flow.defaults,false,previousSteps);
+  const offset=rounds.reduce((n,round)=>n+round.length,0)+(retry?.index ?? 0);
+  const jobs=(retry ? [retry.step] : group).map(step=>({step,id:uid()}));
+  if (retry) {
+    const steps=flow.steps.slice();
+    steps[offset]=retry.step;
+    flow={...flow,steps,paused:false};
+  }
+  if (first || !flow.steps[0].studio) await preflight(first ? flow.steps : retry ? [retry.step] : group, flow.paths, exec, flow.defaults,false,previousSteps);
   if (first) flow=await taskFolders(flow);
   const cycle=wrap ? (flow.cycle || 1)+1 : flow.cycle || 1;
-  const offset=wrap ? 0 : flow.rounds.reduce((n,round)=>n+round.length,0);
   const launches = await Promise.all(jobs.map(async (job,i) => {
     const s = job.step, h = hosts[s.host];
-    if (hasOutput(s) && flow.outputs?.[s.host]) job.output={...flow.outputs[s.host],stage:stageName(s,offset+i,cycle)};
+    if (hasOutput(s) && flow.outputs?.[s.host]) {
+      // The legacy studio runs all three tools in the planner's single workspace.
+      job.output=s.studio && !first && !wrap ? flow.rounds[0][0].output :
+        {...flow.outputs[s.host],stage:stageName(job,offset+i,cycle)};
+    }
     if (s.studio) {
       const runId=first || wrap ? job.id : flow.rounds[0][0].id;
       const command={agent:s.studio,session:job.id,argv:studioCommand(h,s.role,runId,job.id,...(job.output?[JSON.stringify(job.output)]:[])),promptArgs:[]};
@@ -119,8 +168,13 @@ export async function launchStage(flow, handoff, auto = false, stopped = () => f
   }));
   // Claim before dispatch. A second tab, Pause, profile edit or Archive invalidates the old snapshot.
   if (stopped() || (!first && !unchanged(flow))) return null;
-  const next = saveRun({...flow, cycle,
-    rounds:wrap ? [jobs] : [...flow.rounds,jobs], started:Date.now(), issue:''}, wrap ? flow : null);
+  const current=retry ? flow.rounds.at(-1).slice() : jobs;
+  if (retry) {
+    if (!canRetry(runById(flow.id),retry.job)) return null;
+    current[retry.index]=jobs[0];
+  }
+  const next = saveRun({...flow,cycle,stageInput:input,
+    rounds:[...rounds,current],started:Date.now(),issue:''},wrap ? flow : null);
   await Promise.all(jobs.map(async (job,i) => {
     try {
       const result = await exec(hosts[0].hc, launches[i].argv, {timeout:95000});
@@ -132,9 +186,16 @@ export async function launchStage(flow, handoff, auto = false, stopped = () => f
   }));
   // Preserve any pause, archive or queued-step edits made while hc was starting the agents.
   const latest = runById(next.id);
-  if (latest?.rounds.at(-1)[0].id !== jobs[0].id) return null;
+  const active=latest?.rounds.at(-1);
+  if (!active) return null;
+  const updated=active.slice();
+  for (const [i,job] of jobs.entries()) {
+    const index=retry?.index ?? i;
+    if (active[index]?.id!==job.id) return null;
+    updated[index]=job;
+  }
   const failed = jobs.some(j=>j.error);
-  return saveRun({...latest, rounds:[...latest.rounds.slice(0,-1),jobs],
+  return saveRun({...latest, rounds:[...latest.rounds.slice(0,-1),updated],
     ...(failed ? {paused:true,issue:'A step failed to start. Check the terminal before retrying.'} : {})});
 }
 

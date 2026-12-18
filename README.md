@@ -2,21 +2,20 @@
 
 **Multi-agent development on one computer or across your fleet.**
 
-Run a team of coding agents from [Herdr Desktop](https://herdr.dev/): [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP), [Claude Code](https://claude.com/claude-code), or both in one team. Give a manager one goal, or decide exactly which agent runs on which computer. Watch their progress in one live diagram and open any agent’s terminal from its card.
+Run agents from [Herdr Desktop](https://herdr.dev/). Give a manager a goal, arrange individual agents into a **flow**, or connect reusable flows into a **pipeline**. Follow the run in [Mission Control](#mission-control) and open an agent’s terminal from its card.
 
-[Install](#install) · [Agents](#agents) · [Manager-led teams](#manager-led-teams) · [Distributed flows](#distributed-flows) · [Fleet](#connect-more-computers) · [Project sync](#project-sync) · [Troubleshooting](#troubleshooting-and-verification)
+[Install](#install) · [Agents](#agents) · [Teams](#manager-led-teams) · [Flows](#flows) · [Pipelines](#pipelines) · [3D example](#3d-model-production) · [Fleet](#connect-more-computers) · [Project sync](#project-sync) · [Troubleshooting](#troubleshooting-and-verification)
 
 ![A tutorial flow across three computers: the local Planner sends work to Designer on studio and Reviewer on build in parallel, then Storyteller writes the copy and Test Designer checks it locally](overview.png)
 
-*Five agents, four stages, three computers.* The two reviews run together. You approve their combined report before the writer starts. Select a single computer instead and the same flow runs entirely there.
+*Five agents, four stages, three computers.* The two reviews run together. Auto sends both final reports to the writer. Turn Auto off to review them first. The same flow can run on one computer.
 
 | What you want to do | Choose | Where work runs |
 | --- | --- | --- |
 | Let a manager split a goal and ask for revisions | **Agents** | Up to eight agents on one local or remote computer |
-| Review each handoff or advance on final reports | **Flows** → manual or **Auto** | One selected computer for every step |
-| Connect workflows and edit their nodes | **Pipelines** | One machine for the entire pipeline |
+| Arrange agents into stages, with optional parallel reviews | [Flows](#flows) | One computer or [distributed](#distributed-flows) |
+| Pass a report or file from one flow to the next | [Pipelines](#pipelines) | One computer and workspace for the whole pipeline |
 | Repeat the procedure with feedback from the last stage | **Loop** with manual review or **Auto** | Single machine or distributed |
-| Run independent reviews on different computers | **Flows → Distributed** | Only the computers assigned to steps |
 | Keep working files available on other machines | **Project sync** | Optional, separate from where agents run |
 
 A second computer is never required. Connecting a machine does not assign work to it. Installing Octopus starts no agents, automations or file synchronization.
@@ -56,7 +55,7 @@ herdr-app do mod.open --name octopus-overview
 
 ## Agents
 
-Every role runs on the agent you choose for it. The default comes from the machine, a project can override it, and a single team member or flow step can override that. Choose the agent in the model picker, above the model list. Only agents installed on that computer are offered.
+Mix [Oh My Pi](https://github.com/can1357/oh-my-pi) (OMP) and [Claude Code](https://claude.com/claude-code) in a team or flow. Choose a managed agent in the model picker, above the model list. The machine supplies the default, a project can override it, and a team member or flow step can override that. [Flow steps](#build-a-reusable-flow) can also run Codex, AGY or a custom CLI.
 
 | | OMP | Claude Code |
 | --- | --- | --- |
@@ -82,7 +81,7 @@ For another interactive agent choose **+ Custom**. Enter its name, executable on
 
 To make a teammate, add a role such as Image Artist under **Edit team**, save the roster, then click **CLI** beside the role and **Save and assign**. Each assignment keeps a project-specific copy. Open a new team and confirm the initial role introduction. **Edit CLI → Restore managed agent** brings back the previous managed profile. Existing sessions are unchanged.
 
-Only use trusted programs. External agents use their own permissions, skills, hooks and MCP servers, not Octopus tool restrictions. Manager dispatch requires an interactive CLI that reports status via OSC 7501 (supported by AGY); a busy or unreported terminal cannot receive assignments. The manager and staged flows still use OMP or Claude Code.
+Only use trusted programs. External agents use their own permissions, skills, hooks and MCP servers, not Octopus tool restrictions. The manager runs on OMP or Claude Code. Dispatch to an external teammate requires an interactive CLI that reports status via OSC 7501 (supported by AGY); a busy or unreported terminal cannot receive assignments. In a flow, use a non-interactive CLI that prints its result and exits.
 
 ## Manager-led teams
 
@@ -114,6 +113,7 @@ Choose **Mission Control** in Octopus to open the graph in a regular Herdr tab. 
 Select a card to inspect its status, focus or peek at a live terminal, or edit an Octopus profile and its skills. A spinning ring means **Working**; **Needs input** means the agent is waiting for you. Independent terminals have no Octopus profile. A team edit applies to new sessions; choose **+ New team** to use it immediately without interrupting the old one. Editing an upcoming step pauses Auto. Save the change and resume in the run monitor. A step with no remaining launches opens a copy for a future run. No edit changes a running agent’s permissions.
 
 - **Flows** shows a run from left to right. Parallel branches meet before the next stage. Queued steps have dashed outlines. Opening Overview from a run selects that run; the editor also offers **Flow preview** without starting any agents.
+- **Pipelines** shows one node per workflow. Select a node to see its stages and agent cards. **Open saved pipeline** returns to the template in Workshop, not the running agents.
 - **Agents** shows independent agents and connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
 - **Back** returns to the underlying panel in overlay mode. Status comes from Herdr. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
 
@@ -129,23 +129,87 @@ Select a card to inspect its status, focus or peek at a live terminal, or edit a
 
 ### Draft text with the wand
 
-For Codex, AGY and custom CLI steps, click the wand next to the description in the flow or under **Step instructions** in the editor. The project’s writing model expands the text in place without running the CLI. Click the undo arrow to restore the original.
+In **Pipelines**, write the task below **Run title** and click the wand beside it. For Codex, AGY and custom CLI steps, use the wand next to the description in the flow or under **Step instructions** in the editor. The project’s writing model expands the text in place without starting the workflow. Click the undo arrow to restore the original.
 
 Write a few words, then click the wand beside a team goal, task, step, role description, instructions, initial message or collected handoff. It sends the field text to the indicated machine and model to expand it in the original language. Review the result before saving or sending. The wand does not launch a team or advance a stage. Provider charges may apply; keep secrets out of these fields. OMP requires 19.2 or newer. Claude Code requires 2.1.286 or newer and credentials usable in bare mode, such as `ANTHROPIC_API_KEY`; a subscription login alone is insufficient.
 
-## Distributed flows
+## Flows
 
-**Try a four-step flow without a repository.** Choose **Brainstorm**, enter a task and click **Check setup**. This checks availability without prompting a model. **Start first stage** launches three independent Second Opinion agents. They use the supplied text, not your project files. When they finish, **Collect reports**, edit the handoff, then **Approve and continue**. The fourth agent receives the task and your reviewed handoff. Model calls use your own provider account and may incur charges.
+A **step** is one agent’s assignment. Steps with the same number form a **stage** and run together. The next stage waits for every final report.
 
-**Choose the computers.** To run all four steps on a remote, select that computer above the project path. For a split run, select **Distributed**, then click the machine on each row. A project-aware agent reads its own checkout. A handoff transfers a report, not source files or uncommitted changes.
+**Try it without a repository:** In **Flows → Starter flows**, choose **Brainstorm**. Enter a task and click **Check setup** to check availability without prompting a model. **Start first stage** launches three Second Opinion agents that use the supplied text, not project files. Auto passes their reports to a fourth agent for a single plan. Model calls use your provider account and may incur charges.
+
+### Build a reusable flow
+
+1. Choose **+ New flow** or open a starter. Give it a name and select a computer and workspace.
+2. Use **+ Stage** for a step that depends on the previous result, or **+ Parallel** for another reader in the same stage. Click the stage number to change the grouping. Up to four readers can run together. Agents with write, shell or language-server tools need their own stage.
+3. Click the role to change it. Click the agent or model to set instructions, input and output. **Managed → Edit managed profile** opens OMP or Claude Code settings, tools and skills. **Codex**, **AGY** and **Custom CLI** use their own permissions and billing. Second Opinion stays managed and text-only.
+4. **Apply step** changes the draft. **Save** creates a template; **Update** saves changes to an existing one. To make a separate version, change its name and choose **Duplicate**. The template keeps the steps and paths, not the task or run title.
+5. Enter the task, optionally [expand it with the wand](#draft-text-with-the-wand), then choose **Preview**, **Check setup** and **Start first stage**.
+
+For a custom CLI, use a trusted executable and a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Never put credentials in saved arguments. Flows with CLI or file settings cannot be converted into teams.
+
+### Distributed flows
+
+Select one computer above the project path to run every step there. For a split run, select **Distributed**, then click the machine on each row. A project-aware agent reads its own checkout. Reports can cross machines; source files and uncommitted changes do not travel with them. Keep steps that exchange generated files on the same computer. See [Project sync](#project-sync) for shared working files.
 
 ### Auto and Loop
 
-Both options are off by default and saved with the flow.
+New flows and pipelines start with **Auto** on. Turn it off before starting to review each handoff yourself. Saved templates remember your choice. **Loop** stays off by default.
 
 - **Auto** opens Mission Control and sends each stage’s final reports to the next stage without human review. Keep that tab open; switching tabs is fine. Missing or interim reports do not advance the flow. Tool approvals still happen in the agent terminal. If a launch fails or a report is invalid, inspect the run before resuming.
 - **Pause Auto** to collect and edit a handoff, then **Approve and continue** to send your edits. **Resume Auto** uses the original reports instead. Closing the tab suspends monitoring; reopening it can resume automatic runs. Pause or archive before closing if you do not want this.
 - **Loop** sends the last stage’s report back to stage one with the original task. Set a total of 2–999 cycles (default 3), or clear the limit to repeat until stopped. Without Auto you approve each handoff, including the next cycle. **Stop loop** finishes the current cycle without repeating. Each cycle opens fresh terminals and can incur further charges. Archiving stops future launches, not running agents.
+
+## Pipelines
+
+A pipeline connects **two or more flows** in order. Each node is a workflow, not a single agent. For example, the **Image → Model → Rig** starter runs four agents in two workflows:
+
+```mermaid
+flowchart LR
+    subgraph model["Game asset · Image to GLB"]
+        plan["Planner · Codex"] -->|Brief| image["Designer · AGY"]
+        image -->|Reference image| build["Developer · Codex + Three.js"]
+    end
+    subgraph rig["Model to Rig"]
+        bind["Rigger · Codex"]
+    end
+    build -->|model.glb| bind
+    bind --> result["rigged.glb"]
+```
+
+1. In **Pipelines**, open the starter above or choose **+ New pipeline**. Select one host and workspace for the whole run. For the 3D starter, [install the prerequisites](#3d-model-production) first.
+2. For a new pipeline, pick the first flow, then **+ Connect workflow** to add the next. Select a node to inspect its agents, edit a step, move the node or remove it.
+3. **Save** the pipeline to reuse its nodes, settings and workspace. Enter a task for this run. **Preview** shows the graph without starting agents. **Check setup** checks the machine, tools and explicit input paths.
+4. Choose **Start pipeline**. The pipeline’s **Auto** setting replaces the individual flows’ Auto and Loop settings. Keep **Mission Control** open for Auto; switching tabs is fine. A failed stage pauses automatic progress.
+
+### Retry a failed step
+
+In **Workshop → Flows** or **Pipelines**, select the paused run under **Runs**. **Resume Auto** checks the current reports again; it does not rerun a failed generator. Use **Retry step** beside the failed agent to start a fresh attempt. Earlier stages and parallel teammates keep their results. A retry can incur provider charges. Auto continues after the stage succeeds.
+
+For a failed CLI image step, choose **Change generator**. Pick a different AGY model, an image-capable Codex model, or a custom CLI that accepts `{prompt}` and writes the image to `{output}`. Review the instructions, then choose **Retry with this generator**. The change applies to this run only. Octopus checks the new image before passing it to the next step.
+
+### Pass reports and files between steps
+
+Every step receives the run task. The **Input** setting determines what else it gets, both inside a flow and across workflow boundaries.
+
+| Input | Path or value | What the agent receives |
+| --- | --- | --- |
+| **Previous** | None | Reports from the preceding stage |
+| **Task only** | None | No additional input |
+| **Text** | Literal text | The fixed text you entered |
+| **Image**, **GLB**, **Code** or **File** | **Leave the path blank** | The matching output from the immediately preceding stage on the same machine, plus its reports |
+| Same file types | A project-relative path, e.g. `assets/hero.glb` | An existing file in the workspace, plus the preceding reports |
+
+When you connect a flow, Octopus clears the first step’s file path so it can use the preceding node’s output. **Later steps keep their own paths.** If you insert an accessory step before the Rigger, have it output a GLB such as `accessories.glb`, then set the Rigger’s input to **GLB** with a **blank path**. Typing `model.glb` would ask for an existing file at the workspace root instead.
+
+A blank path needs exactly one matching output. Use a filename without folders for the output. Managed agents need read access for file inputs and write or shell access for file outputs.
+
+### Update a linked flow
+
+**Flows → Update** refreshes matching nodes in linked pipelines on the same host. It does not change running jobs. Editing an agent inside a pipeline changes only that node, not the source flow.
+
+If you customized a node or a new connection would be invalid, the saved pipeline keeps its existing settings. When the counts differ, the card shows both agent counts. To replace local edits, select the node, choose **Reload saved**, review the connections and **Update** the pipeline.
 
 ### 3D model production
 
@@ -161,21 +225,9 @@ Enter the object description and choose **Start first stage**. Keep Mission Cont
 
 Choose **Rig this model** on a completed model run, or **Starter flows → Model to Rig** and select **Latest model** or **Change input**. Use a static, self-contained GLB in the selected workspace. Describe what should move, then start the stage. Codex inspects the rest pose and writes a joint plan (`rig.json`). Octopus binds the meshes and checks the skeleton and weights before publishing `rigged.glb` in a new job folder. The input is unchanged. Rigging adds bones and skinning, not animation clips.
 
-In **Pipelines**, **Image → Model → Rig** connects the modeling and rigging workflows. Choose one host and workspace for the entire pipeline. **New pipeline** lets you connect other starters and saved flows. Select a workflow node to edit its agents, reorder it or remove it. Each added workflow is a copy; changing it does not edit the original. **Reload saved** replaces that node’s settings with the latest saved version.
+### Run titles and output folders
 
-For a file handoff the first step uses the preceding workflow’s matching output instead of a saved file path. For text, choose **Previous**. The pipeline’s Auto setting replaces individual Auto and Loop settings.
-
-**Save** keeps the nodes, settings and workspace, not the task. **Preview** shows the connections without starting agents. **Check setup** checks the host, then **Start pipeline** runs the stages. Keep a Mission Control tab open for Auto. In **Mission Control → Pipelines**, select a workflow node to see its agent cards and open a terminal. A failed stage pauses Auto before the next workflow starts.
-
-### Build a reusable flow
-
-Choose **New flow** or edit a starter. Add a stage or parallel step, click its number to change grouping, and move or remove rows. Equal numbers run together. A stage permits up to four parallel readers. Agents with write, shell or language-server tools run in a stage of their own. Saving stores step settings and paths, not the shared task. Archiving a run does not close its terminals.
-
-Click the role to change it, or the agent beside it to configure the step. **Managed → Edit managed profile** opens OMP or Claude Code settings, including tools and skills. **Codex**, **AGY** and **Custom CLI** run one step at a time with their own permissions and billing. Use a trusted non-interactive executable that prints its answer and exits. Give it a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Never put credentials in saved arguments. Second Opinion stays managed and text-only.
-
-Every step receives the task. **Previous** adds the last stage’s reports; **Task only** omits them; **Text** adds fixed text instead. For an image, code, GLB or other file, enter a project-relative path or leave it blank to use the preceding stage’s matching output on the same computer. File inputs include the previous reports too. The output filename must not contain folders. Managed steps need the corresponding read or write permissions. CLI and file settings cannot be converted into a team.
-
-**Run title** defaults to a short title from the task. Override it before starting if the task is sensitive or the title is too broad. The title is not part of the saved template. Workshop and Mission Control show the title and output location. Generated files for all workflows in a run share `octopus-output/<title>/` on each target machine. Steps have numbered folders such as `03 - Developer` and `04 - Rigger`; another run with the same title gets ` - 2` instead of replacing anything. **Rig this model** keeps the follow-up rig inside the model’s task folder. For an older completed run, **Organize outputs** copies its files into a named folder without breaking old paths.
+**Run title** defaults to a short title from the task. Override it before starting if the task is sensitive or the title is too broad. The title is not part of the saved template. Workshop and Mission Control show the readable title. On disk, project and step folders use lowercase words separated by underscores, followed by their original IDs: `octopus-output/bronze_crane_<run_id>/01_animator_<job_id>/`. Repeating a title never replaces an earlier run. **Rig this model** keeps the follow-up rig inside the model’s task folder. For an older completed run, **Organize outputs** copies its files into this structure without breaking old paths.
 
 ## Connect more computers
 
@@ -218,6 +270,10 @@ Octopus runs local programs and can run programs on selected remote hosts throug
 - **Remove:** stop sync, disable automations and close any Octopus agents you no longer need. Review `.install-manifest.json` under the runtime folder on each machine. Remove only the listed Octopus files and optional bindings you added. Preserve any reports or backups you want, then remove the runtime folder. Do not delete Herdr’s shared state or your projects.
 
 ## Troubleshooting and verification
+
+- **`Expected a regular glb artifact` before launch:** the step points to a file that is not a regular file at the specified path. For a generated model, select **GLB**, clear the path, then **Apply step → Update**. For a standalone rig, select an existing model with **Change input**. See [file handoffs](#pass-reports-and-files-between-steps).
+- **A pipeline shows the old agent count:** check the source flow’s saved count, not just its draft. Click **Update** in Flows, then [review the linked node](#update-a-linked-flow).
+- **Auto is waiting:** keep Mission Control open. Check each agent in the current stage for a pending approval, an interim report or an error. Auto waits for all final reports.
 
 - **The manager only writes a plan:** use **Agents**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
 - **An existing team still shows an old tool error:** agents load their tools at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.

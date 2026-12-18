@@ -114,41 +114,70 @@ test('custom argv keeps literal tokens intact and publishes the validated path b
 
 test('a titled output tree keeps sources, reports and rig iterations together without overwriting a namesake', t=>{
   const {cwd,ok,fail,tmp}=fixture(t,true);
-  const title='Kılıçlı Şövalye', root=join(cwd,'octopus-output',title);
-  const output=JSON.parse(ok('reserve',{title}));
+  const folder='kilicli_sovalye_project123', root=join(cwd,'octopus-output',folder);
+  const output=JSON.parse(ok('reserve',{folder}));
   const cli={agent:'custom',name:'Node',bin:process.execPath,model:'',args:['-e',"console.log('Armour plan');",'--','{prompt}']};
-  ok('run',{job:'plan12345',cli,output:{...output,stage:'01 - Planner'}},'Plan armour');
-  assert.equal(readFileSync(join(root,'01 - Planner','report.txt'),'utf8'),'Armour plan');
-  const source={job:'stage1234',output:{...output,stage:'02 - Artist'},io:io({output:'code',filename:'model.mjs'})};
+  ok('run',{job:'plan12345',cli,output:{...output,stage:'01_planner_plan12345'}},'Plan armour');
+  assert.equal(readFileSync(join(root,'01_planner_plan12345','report.txt'),'utf8'),'Armour plan');
+  const source={job:'stage1234',output:{...output,stage:'02_artist_stage1234'},io:io({output:'code',filename:'model.mjs'})};
   ok('prepare',source);
-  const file=join(root,'02 - Artist','model.mjs');
+  const file=join(root,source.output.stage,'model.mjs');
   writeFileSync(file,'export default 123');
   const next={job:'stage2345',source,io:io({input:'code'})};
   assert.ok(JSON.parse(ok('prepare',next)).instructions.includes(file));
-  const attach=`octopus-output/${title}/02 - Artist/model.glb`;
-  assert.deepEqual(JSON.parse(ok('reserve',{title:'Pose',attach})),{folder:title,continuation:'Rig'});
-  assert.equal(JSON.parse(ok('reserve',{title:'Pose',attach})).continuation,'Rig - 2');
-  assert.equal(JSON.parse(ok('reserve',{title})).folder,title+' - 2');
+  const attach=`octopus-output/${folder}/${source.output.stage}/model.glb`;
+  assert.deepEqual(JSON.parse(ok('reserve',{folder:'pose_rig12345',attach})),{folder,continuation:'rig_rig12345'});
+  assert.equal(JSON.parse(ok('reserve',{folder:'pose_rig12346',attach})).continuation,'rig_rig12346');
+  assert.equal(JSON.parse(ok('reserve',{folder:'kilicli_sovalye_project456'})).folder,'kilicli_sovalye_project456');
+  fail(/EEXIST/,'reserve',{folder});
   assert.equal(readFileSync(file,'utf8'),'export default 123');
-  fail(/portable task title/,'reserve',{title:'../other'});
-  fail(/Invalid task output/,'prepare',{...source,output:{folder:title,stage:'../other'}});
+  for (const bad of ['../other','Old Name','Project_project123','name__project123']) fail(/Invalid project slug/,'reserve',{folder:bad});
+  fail(/Invalid task output/,'prepare',{...source,output:{folder,stage:'../other'}});
   junction(tmp,join(root,'Redirect'));
-  fail(/real artifact directory/,'verify',{...source,output:{folder:title,stage:'Redirect'}});
+  fail(/real artifact directory/,'verify',{...source,output:{folder,stage:'Redirect'}});
+});
+
+test('organizing a named task reuses its job IDs and keeps the previous paths readable',t=>{
+  const {cwd,ok}=fixture(t,true);
+  const previous={folder:'Kılıçlı Şövalye',stage:'01 - Animator'}, job='stage1234';
+  const folder='kilicli_sovalye_project123',stage='01_animator_'+job;
+  const dir=join(cwd,'octopus-output',previous.folder,previous.stage);
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,'notes.txt'),'Keep both clips.');
+  ok('organize',{folder,jobs:[{job,stage,previous}]});
+  for (const output of [previous,{folder,stage}]) {
+    const {path}=JSON.parse(ok('verify',{job,output,io:io({output:'file',filename:'notes.txt'})}));
+    assert.equal(readFileSync(path,'utf8'),'Keep both clips.');
+  }
 });
 
 test('organizing an older run copies additional development files, preserves old inputs and does not follow links',t=>{
   const {tmp,cwd,ok,fail}=fixture(t,true);
-  const job='legacy1234',stage='03 - Developer',title='Bronze Crane';
+  const job='legacy1234',stage='03_developer_legacy1234',folder='bronze_crane_project123';
   const old=join(cwd,'octopus-output',job);
   mkdirSync(join(old,'src'),{recursive:true});
   writeFileSync(join(old,'src','model.mjs'),'model source');
-  const spec={title,jobs:[{job,stage,files:true}]};
+  const spec={folder,jobs:[{job,stage,files:true}]};
   ok('organize',spec);
-  for (const path of [old,join(cwd,'octopus-output',title,stage)]) {
+  for (const path of [old,join(cwd,'octopus-output',folder,stage)]) {
     assert.equal(readFileSync(join(path,'src','model.mjs'),'utf8'),'model source');
   }
   junction(tmp,join(old,'outside'));
-  fail(/linked or special/,'organize',spec);
+  fail(/linked or special/,'organize',{...spec,folder:'bronze_crane_project456'});
+});
+
+test('an alternate image CLI supplies a verified replacement to the model step, not a stale reference',t=>{
+  const {ok,report,cwd}=fixture(t,true);
+  const folder='pirate_run12345';
+  const output=JSON.parse(ok('reserve',{folder}));
+  const job='retry12345',image={job,output:{...output,stage:'02_designer_'+job},io:io({output:'image',filename:'reference.png'})};
+  const cli={agent:'custom',name:'Image CLI',model:'',bin:process.execPath,args:['-e',
+    `require('fs').writeFileSync(process.argv[1],Buffer.from('${png}','base64'))`,'--','{output}','{prompt}']};
+  ok('run',{...image,cli},'Draw a pirate');
+  const path=join(cwd,'octopus-output',folder,image.output.stage,'reference.png');
+  assert.equal(report(job).text,'Artifact: '+path);
+  const next={job:'model12345',io:io({input:'image'}),source:image};
+  assert.ok(JSON.parse(ok('prepare',next)).instructions.includes(path));
 });
 
 test('stdout cannot stand in for a missing requested file', t => {

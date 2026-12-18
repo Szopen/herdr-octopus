@@ -49,6 +49,12 @@ export class StepEditor {
   }
   selectAgent(agent) {
     if (this.agent===agent) return;
+    if (this.agent==='agy' && this.outputKind==='image') {
+      if (!this.filename.value().trim()) this.filename.set_value('reference.png');
+      const note=this.note.value();
+      const updated=note.replace(/^Use AGY’s built-in image generator \(Nano Banana\)\.\s*/,'');
+      if (updated!==note) this.note.set_value(updated);
+    }
     this.models[this.agent]=this.model.value();
     this.agent=agent; this.model.set_value(this.models[agent]);
     this.request=null; this.catalog=[]; this.catalogMessage=''; this.error='';
@@ -150,30 +156,31 @@ export class StepEditor {
           'Codex designs the joint plan. Octopus builds the rig without executing generated scripts.')))))
       .when(file,el=>el.child(rig ? text('rigged.glb · skeleton, bind poses and skin weights',t.muted,11.5) : three ? text('model.glb · fixed for Three.js export',t.muted,11.5) : field(this.filename))
         .child(hint(optional ? 'Optional filename. AGY can name the image reference.<ext>. Outputs stay in the task folder.' :
-          'Outputs go in octopus-output/<task title>/<step>/.',t.muted)));
+          'Outputs go in octopus-output/<project_slug>_<run_id>/<number>_<role>_<job_id>/.',t.muted)));
   }
   render() {
-    const t=theme(), managed=this.agent==='managed';
+    const t=theme(), managed=this.agent==='managed', retry=this.managed===null;
     return v_flex().size_full().gap(9)
-      .child(row().flex_shrink_0().child(slot(text('Configure step · '+this.role,t.foreground,16).font_semibold()))
+      .child(row().flex_shrink_0().child(slot(text((retry?'Change image generator · ':'Configure step · ')+this.role,t.foreground,16).font_semibold()))
         .child(text(`${this.h.title} · ${this.cwd.split(/[\\/]/).pop()}`,t.muted).tooltip(this.cwd)))
       .child(v_flex().id('step-editor-body').flex_1().min_h(0).min_w(0).overflow_y_scrollbar().gap(10)
-        .child(section('AGENT').child(choices('agent',agents,this.agent,id=>this.selectAgent(id)))
+        .child(section('AGENT').child(choices('agent',retry?agents.slice(1):agents,this.agent,id=>this.selectAgent(id)))
           .when(!managed,el=>el.child(hint('Uses the CLI’s own permissions, tools and MCP servers. Provider charges may apply.',t.blocked)))
           .when(!managed && this.hasProfile,el=>el.child(hint('Saving replaces this step’s managed profile, including its skills and tool settings.',t.blocked)))
           .when(managed,el=>el.child(row().child(button('step-managed','Edit managed profile',cx=>this.openManaged(cx),false,
             'Configure OMP / Claude model, permissions, tools and skills.')))))
         .when(this.agent==='custom',el=>el.child(this.customPanel(t)))
         .when(!managed,el=>el.child(this.modelPanel(t)))
-        .child(this.inputPanel(t)).child(this.outputPanel(t))
+        .when(!retry,el=>el.child(this.inputPanel(t)).child(this.outputPanel(t)))
+        .when(retry,el=>el.child(hint('The next step will use the new image. Choose an image-capable model or a CLI that writes a PNG, JPEG or WebP to {output}.',t.muted)))
         .child(v_flex().flex_shrink_0().gap(5)
           .child(row().child(slot(label('STEP INSTRUCTIONS')))
             .child(this.wand.button('step-rewrite',this.note,'step',1600,this.h,this.writer)))
           .child(field(this.note,120,true))))
       .when(Boolean(this.error),el=>el.child(text(this.error,t.blocked,11.5).flex_shrink_0().tooltip(this.error)))
       .child(row().flex_shrink_0().child(button('step-cancel','Cancel',()=>this.cancel())).child(slot(div()))
-        .child(button('step-save','Save step',()=>{
-          try { this.save(this.value()); } catch (err) { this.error=err.message || String(err); }
+        .child(button('step-save',retry?'Retry with this generator':'Apply step',cx=>{
+          try { this.save(this.value(),cx); } catch (err) { this.error=err.message || String(err); }
         },true)));
   }
 }

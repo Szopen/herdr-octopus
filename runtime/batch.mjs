@@ -195,6 +195,9 @@ function prepare(root, spec, io) {
   } else if (agyImage) {
     lines.push('Use the built-in image-generator (Nano Banana) to generate one actual image. No code, project edits or placeholders. Keep the image in conversation artifacts and return its full path ending in the image filename. Add a concise description of the image and preserve relevant requirements from the preceding handoff for the next stage.');
   } else if (output) {
+    if (spec.cli?.agent==='codex' && io.output==='image') {
+      lines.push('Use your built-in image generation tool to generate a new reference image. Save the generated image at the requested path. If generation is unavailable, report the error; do not substitute a drawing script or a placeholder.');
+    }
     lines.push(`Write the requested ${io.output} artifact to this exact output path:\n${output}\nKeep all new files in the job output directory. Do not change the input or project files.`);
   }
   if (io.three) {
@@ -275,7 +278,7 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
   try {
     spec = JSON.parse(raw);
     const root = realpathSync(process.cwd());
-    if (action === 'reserve') console.log(JSON.stringify(reserve(root,spec.title,spec.attach)));
+    if (action === 'reserve') console.log(JSON.stringify(reserve(root,spec.folder,spec.attach)));
     else if (action === 'organize') console.log(JSON.stringify(organize(root,reports,spec)));
     else if (action === 'models') {
       console.log(JSON.stringify([...new Set(modelCatalog(root, spec?.cli?.agent).map(model => model.slug))]));

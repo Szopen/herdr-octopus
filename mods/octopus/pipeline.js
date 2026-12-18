@@ -65,18 +65,36 @@ export function compilePipeline(nodes,host,paths,id) {
   return {steps,pipeline:{id,nodes:links}};
 }
 
+function workflowNode(recipe,index) {
+  const original=recipe.steps[0].studio ? stagedCopy(recipe.host,recipe.steps).steps : recipe.steps;
+  const steps=original.map(s=>({...s}));
+  if (index && fileInput(steps[0])) steps[0].io={...steps[0].io,value:''};
+  return {name:recipe.name,source:recipe.id,steps};
+}
+
 export class Pipeline {
   constructor(nodes) {
     this.nodes=nodes;
     this.index=0;
   }
   add(recipe,index=this.nodes.length) {
-    const original=recipe.steps[0].studio ? stagedCopy(recipe.host,recipe.steps).steps : recipe.steps;
-    const steps=original.map(s=>({...s}));
-    if (index && fileInput(steps[0])) steps[0].io={...steps[0].io,value:''};
     this.index=index;
-    this.nodes[index]={name:recipe.name,source:recipe.id,steps};
+    this.nodes[index]=workflowNode(recipe,index);
     this.adding=false;
+  }
+  // Only follow a saved flow while the node still matches the previous version.
+  // Normalize the first file input just as we do when connecting a workflow.
+  syncFlow(previous,recipe,host) {
+    let changed=false;
+    if (previous.host!==host || recipe.host!==host) return false;
+    this.nodes.forEach((node,i)=>{
+      if (node.source!==previous.id) return;
+      const old=workflowNode(previous,i);
+      if (JSON.stringify(node.steps)!==JSON.stringify(old.steps)) return;
+      this.nodes[i]=workflowNode(recipe,i);
+      changed=true;
+    });
+    return changed;
   }
   move(delta) {
     const target=this.index+delta;
@@ -90,6 +108,8 @@ export class Pipeline {
     const cards=[];
     this.nodes.forEach((n,i)=>{
       const {input,output}=ports(n.steps,!i), active=i===this.index;
+      const linked=n.source && library.find(r=>r.id===n.source && r.host===host);
+      const different=linked && linked.steps.length!==n.steps.length;
       if (i) {
         const valid=input==='text' || this.nodes[i-1].steps.at(-1).io?.output===input;
         cards.push(v_flex().w(58).items_center().flex_none().child(text(input.toUpperCase(),valid?t.accent:t.blocked,10))
@@ -99,7 +119,8 @@ export class Pipeline {
         .border_1().border_color(active?t.accent:t.border).bg(active?t.selected:t.surface).hover(s=>s.bg(t.hover))
         .on_click((_,cx)=>{this.index=i;this.adding=false;cx.notify();})
         .child(text(`${i+1}   ${n.name}`,t.foreground,13).font_semibold().tooltip(n.name))
-        .child(text(`${input.toUpperCase()}  →  ${n.steps.at(-1).io?.rig?'RIGGED GLB':output.toUpperCase()}   ·   ${n.steps.length} ${n.steps.length===1?'agent':'agents'}`,t.accent,11.5))
+        .child(text(different ? `${n.steps.length} here · ${linked.steps.length} in saved flow` :
+          `${input.toUpperCase()}  →  ${n.steps.at(-1).io?.rig?'RIGGED GLB':output.toUpperCase()}   ·   ${n.steps.length} ${n.steps.length===1?'agent':'agents'}`,different?t.blocked:t.accent,11.5))
         .child(text(n.steps.map(roleName).join('  ›  '),t.muted,11.5)));
     });
     const options=this.adding || !node ? [modelRecipe(host),rigRecipe(host),...library.filter(f=>f.host===host),...recipes] : [];
@@ -116,18 +137,21 @@ export class Pipeline {
         .when(Boolean(node),el=>el.child(button('pipeline-add',this.adding?'Back to node':'+ Connect workflow',()=>{this.adding=!this.adding;},true))))
       .when(Boolean(cards.length),el=>el.child(row().id('pipeline-nodes').flex_none().h(108).overflow_x_scrollbar().gap(0).children(cards)))
       .child(v_flex().id('pipeline-detail').min_h(0).flex_1().overflow_y_scrollbar().gap(6)
-        .when(this.adding || !node,el=>el.child(text('Adds a copy here. First file inputs link to the previous output. Pipeline Auto replaces individual schedules.',t.muted,11.5))
+        .when(this.adding || !node,el=>el.child(text('Saved flows stay linked until you customize a node. First file inputs link to the previous output. Pipeline Auto replaces individual schedules.',t.muted,11.5))
           .child(row().flex_wrap().children(options.map((r,i)=>button('pipeline-recipe'+i,'+ '+r.name,()=>this.add(r),false,
             `${r.steps[0].studio?'Convert a copy to staged steps':r.id?'Saved flow':'Starter'} · ${r.steps.length} agents`)))))
         .when(!this.adding && Boolean(node),el=>el.child(row().child(slot(text(node.name,t.foreground,13).font_semibold()))
-          .when(Boolean(source),e=>e.child(button('workflow-refresh','Reload saved',()=>this.add(source,this.index),false,'Replace this node’s settings with the latest saved workflow')))
+          .when(Boolean(source),e=>e.child(button('workflow-refresh',`Reload saved · ${source.steps.length} ${source.steps.length===1?'agent':'agents'}`,()=>{
+            this.add(source,this.index);
+            workshop.message='Saved flow loaded. Save the pipeline to keep this change.';
+          },false,'Replace this node’s settings with the latest saved workflow')))
           .when(this.index>0,e=>e.child(button('workflow-left','← Move',()=>this.move(-1))))
           .when(this.index<this.nodes.length-1,e=>e.child(button('workflow-right','Move →',()=>this.move(1))))
           .child(button('workflow-remove','Remove',()=>{this.nodes.splice(this.index,1);this.index=Math.max(0,this.index-1);})))
           .children(node.steps.map((s,i)=>row().flex_none().child(button('pipeline-step'+i,roleName(s)+'   ›',cx=>workshop.editStep(cx,s),false,'Edit this step in the pipeline only').w(142))
             .child(text(s.cli ? cliTitle(s.cli) : s.profile?.agent || 'Managed',t.accent).w(75))
             .child(text(ioLabel(s),t.muted).w(133)).child(slot(text(s.note,t.foreground,11.5).tooltip(s.note)))))))
-      .child(workshop.titleField()).child(field(workshop.task,54,true))
+      .child(workshop.titleField()).child(workshop.taskField(host,54))
       .child(row().child(checkbox('pipeline-auto',workshop.autoAdvance,'Auto',on=>{workshop.autoAdvance=on;}))
         .child(slot(text(workshop.autoAdvance?'No review · CLI permissions and charges apply':'Approve each stage in Workshop',workshop.autoAdvance?t.blocked:t.muted,11.5)))
         .child(button('probe','Check setup',cx=>workshop.check(cx)))

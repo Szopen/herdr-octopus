@@ -12,22 +12,15 @@ export function directory(root,part) {
   return path;
 }
 
-function create(root,name) {
-  try { mkdirSync(join(root,name),{mode:0o700}); return true; }
-  catch (err) { if (err.code!=='EEXIST') throw err; return false; }
+function ensureOutputRoot(root) {
+  mkdirSync(join(root,base),{recursive:true,mode:0o700});
 }
 
-function claim(root,title) {
-  for (let n=1; ; n++) {
-    const name=n===1 ? title : `${title} - ${n}`;
-    if (create(root,name)) return name;
-  }
-}
-
-// Reserve once per run and host, not per agent. mkdir is the collision check, even across controllers.
-export function reserve(root,title,attach) {
-  if (!segment(title) || title.length>72) throw new Error('Choose a short, portable task title.');
-  create(root,base);
+// Only new reservations require a slug. Named folders saved by earlier versions remain readable.
+const slugWithId=name=>typeof name==='string' && name.length<=100 && /^[a-z0-9]+(?:_[a-z0-9]+)*_[a-z0-9]{8,32}$/.test(name);
+export function reserve(root,folder,attach) {
+  if (!slugWithId(folder)) throw new Error('Invalid project slug or run ID.');
+  ensureOutputRoot(root);
   const parent=directory(root,base);
   if (attach) {
     const parts=attach.split('/');
@@ -35,24 +28,26 @@ export function reserve(root,title,attach) {
       const dir=directory(parent,parts[1]);
       if (lstatSync(join(dir,'.octopus'),{throwIfNoEntry:false})?.isFile()) {
         directory(dir,parts[2]);
-        return {folder:parts[1],continuation:claim(dir,'Rig')};
+        const continuation='rig_'+folder.slice(folder.lastIndexOf('_')+1);
+        mkdirSync(join(dir,continuation),{mode:0o700});
+        return {folder:parts[1],continuation};
       }
     }
   }
-  const folder=claim(parent,title);
+  mkdirSync(join(parent,folder),{mode:0o700});
   writeFileSync(join(parent,folder,'.octopus'),'Octopus task\n',{flag:'wx',mode:0o600});
   return {folder};
 }
 
 export function jobDirectory(root,job,createDir=false,output) {
   if (!validId(job)) throw new Error('Invalid batch job ID.');
-  if (createDir && !output) create(root,base);
+  if (createDir && !output) ensureOutputRoot(root);
   let parent=directory(root,base), leaf=job;
   if (output) {
     if (!segment(output.folder) || !segment(output.stage)) throw new Error('Invalid task output path.');
     parent=directory(parent,output.folder);
     if (output.continuation) {
-      if (!/^Rig(?: - [1-9][0-9]*)?$/.test(output.continuation)) throw new Error('Invalid continuation folder.');
+      if (!/^(?:rig_[a-z0-9]{8,32}|Rig(?: - [1-9][0-9]*)?)$/.test(output.continuation)) throw new Error('Invalid continuation folder.');
       parent=directory(parent,output.continuation);
     }
     leaf=output.stage;
@@ -75,10 +70,10 @@ function copyTree(from,to) {
   }
 }
 
-export function organize(root,reports,{title,jobs}) {
-  const sources=jobs.map(({job,studio,files,stage})=>{
-    if (!validId(job) || !segment(stage)) throw new Error('Invalid completed job.');
-    const from=studio ? directory(root,job) : files ? jobDirectory(root,job) : null;
+export function organize(root,reports,{folder,jobs}) {
+  const sources=jobs.map(({job,studio,files,stage,previous})=>{
+    if (!validId(job) || !slugWithId(stage) || !stage.endsWith('_'+job)) throw new Error('Invalid completed job.');
+    const from=previous ? jobDirectory(root,job,false,previous) : studio ? directory(root,job) : files ? jobDirectory(root,job) : null;
     const file=join(reports,job+'.json');
     let text='';
     if (!from && lstatSync(file,{throwIfNoEntry:false})?.isFile()) {
@@ -87,7 +82,7 @@ export function organize(root,reports,{title,jobs}) {
     }
     return {job,from,stage,text};
   });
-  const output=reserve(root,title);
+  const output=reserve(root,folder);
   for (const {job,from,stage,text} of sources) {
     if (!from && !text) continue;
     const dir=jobDirectory(root,job,true,{...output,stage});

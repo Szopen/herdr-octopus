@@ -3,9 +3,9 @@ import { v_flex, Textarea, TextareaState } from 'gpui-base';
 import { checking, closeOverlay, exec, focused, machines, openOverlay, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from 'herdr';
 import { hosts, recipes, step, route, folder, validate, preflight, collect, studioRecipe, modelRecipe, rigRecipe } from './flow.js';
 import { Pipeline, compilePipeline, pipelineDraft, pipelineStarter, rigFromRun, stagedCopy } from './pipeline.js';
-import { checkStep, cliTitle, fileOutput, ioLabel, runPaths, runTitle, taskTitle } from './batch.js';
+import { checkStep, cliTitle, ioLabel, runPaths, runTitle, taskTitle } from './batch.js';
 import { StepEditor } from './step-editor.js';
-import { automatic, history, launchStage, liveFor, organizeRun, pauseRun, repeat, runById, saveRun, uid } from './runner.js';
+import { automatic, canOrganize, canRetry, history, launchStage, liveFor, organizeRun, pauseRun, repeat, retryStep, runById, saveRun, uid } from './runner.js';
 import { Wand } from './wand.js';
 import { stages } from './stages.js';
 import { canDelegate, projects, projectTeam, teamSteps, openTeam, teamTerminals } from './team.js';
@@ -132,7 +132,7 @@ export default class Workshop extends View {
     this.closeProfile();
     this.pipeline=null;
     this.wand?.close(); this.wand = new Wand();
-    this.autoAdvance = r.autoAdvance === true;
+    this.autoAdvance = r.autoAdvance ?? true;
     this.loop = r.loop === true;
     this.cycles.set_value(r.maxCycles === 0 ? '' : String(r.maxCycles ?? 3));
     this.name?.release();
@@ -144,6 +144,7 @@ export default class Workshop extends View {
       return {...s,note};
     });
     this.current = null; this.source = r.id; this.message = ''; this.remove = false; this.confirm = false;
+    this.saveError='';
     this.syncPage = false;
     this.host = r.host ?? (r.id ? (r.steps.every(s => s.host === r.steps[0].host) ? r.steps[0].host : 'all') : this.host);
     this.task.set_value('');
@@ -165,7 +166,34 @@ export default class Workshop extends View {
     if (this.loop && limit && !/^(?:[2-9]|[1-9][0-9]{1,2})$/.test(limit)) throw new Error('Set 2–999 cycles, or leave blank to loop until stopped.');
     return { name, host:this.host, steps, autoAdvance:this.autoAdvance, loop:this.loop, maxCycles:this.loop ? Number(limit) : 3, paths };
   }
+  syncFlow(previous,recipe) {
+    const draft=this.drafts.pipelines;
+    if (draft) draft.pipeline.syncFlow(previous,recipe,draft.host);
+    let updated=0;
+    const review=[];
+    const next=pipelines().map(item=>{
+      if (!item.pipeline.nodes.some(n=>n.source===recipe.id)) return item;
+      const graph=new Pipeline(pipelineDraft(item).nodes);
+      if (!graph.syncFlow(previous,recipe,item.host)) {
+        review.push(item.name);
+        return item;
+      }
+      try {
+        const compiled=compilePipeline(graph.nodes,item.host,item.paths,item.id);
+        updated++;
+        return {...item,...compiled};
+      } catch (e) {
+        // A new port or stage can invalidate the next workflow. Keep the last usable graph.
+        review.push(`${item.name}: ${e.message}`);
+        return item;
+      }
+    });
+    if (updated) setShared('octopus.pipelines',next);
+    return (updated ? ` Updated ${updated} linked pipeline${updated===1?'':'s'}.` : '')+
+      (review.length ? ` Kept existing nodes in ${review.join('; ')}. Select the node and use Reload saved to replace it.` : '');
+  }
   save(copy) {
+    this.saveError='';
     try {
       const r = this.config();
       r.id = copy || !this.source ? uid() : this.source;
@@ -173,8 +201,11 @@ export default class Workshop extends View {
       if (library.some(x => x.name === r.name && x.id !== r.id)) throw new Error('This name is already in use. Choose another.');
       if (r.pipeline) r.pipeline.id=r.id;
       setShared(this.pipeline?'octopus.pipelines':'octopus.recipes', [r, ...library.filter(x => x.id !== r.id)]);
-      this.source = r.id; this.message = (this.pipeline?'Pipeline':'Flow')+' and project paths saved. The task is not part of the template.';
-    } catch (e) { this.message = e.message; }
+      this.source = r.id;
+      this.message = `${this.pipeline?'Pipeline':'Flow'} saved · ${r.steps.length} ${r.steps.length===1?'agent':'agents'}.`;
+      const previous=!this.pipeline && library.find(x=>x.id===r.id);
+      if (previous) this.message+=this.syncFlow(previous,r);
+    } catch (e) { this.saveError=this.message=e.message; }
   }
   deck(id) {
     const pane = deckPane();
@@ -339,7 +370,7 @@ export default class Workshop extends View {
       line.cli=draft.cli; line.io=draft.io;
       if (this.pipeline) line.note=draft.note; else line.note.set_value(draft.note);
       this.closeProfile();
-      this.message=run?'Step saved. Resume Auto in the monitor.':'Applied to this step. Save the flow to keep it.';
+      this.message=run?'Step saved. Resume Auto in the monitor.':`Step applied to draft. Click ${this.source?'Update':'Save'} to keep it.`;
     },()=>this.closeProfile(),context=>{
       this.closeProfile();
       this.editProfile(context,line,false,false,run);
@@ -475,6 +506,10 @@ export default class Workshop extends View {
     const custom=this.runName.value().trim();
     return taskTitle(custom || this.task.value(),this.name.value().trim(),Boolean(custom));
   }
+  taskField(host,height) {
+    return row().flex_none().child(slot(field(this.task,height,true)))
+      .child(this.wand.button('task',this.task,'task',4000,hosts[host],projectModel(host,this.dirs[host].value())));
+  }
   titleField() {
     const title=this.taskTitle();
     return row().flex_none().child(label('RUN TITLE')).child(slot(field(this.runName,29)))
@@ -493,6 +528,26 @@ export default class Workshop extends View {
       const notes = next.rounds.at(-1).filter(j => j.note).map(j => `${hosts[j.step.host].title} · ${roleName(j.step)}: ${j.note}`);
       this.message = [next.issue || (automatic(next) ? 'Auto is on. Keep the Mission Control tab open.' : 'Agents started. Wait for them to finish before collecting reports.'), ...notes].join(' ');
     });
+  }
+  retry(cx,flow,job,step) {
+    this.work(cx,async ()=>{
+      const next=await retryStep(flow,job,step);
+      if (!next) throw new Error('Run changed. Review the current stage before retrying.');
+      this.showRun(next);
+      if (automatic(next)) this.deck(next.id);
+      this.message=next.issue || `${roleName(job.step)} restarted. Earlier stages and saved templates are unchanged.`;
+    });
+  }
+  changeGenerator(flow,job) {
+    if (this.busy) return;
+    const s=job.step, h=hosts[s.host];
+    this.closeProfile();
+    this.stepEditor=new StepEditor(h,folder(s,flow.paths),s,(draft,cx)=>{
+      const next={...s,...draft};
+      checkStep(next);
+      this.retry(cx,flow,job,next);
+    },()=>{if (!this.busy) this.closeProfile();},null,selection(h,s.profile,flow.defaults?.[s.host]));
+    this.message=`Only this image step will restart. Earlier results are kept.${flow.autoAdvance?' Auto will resume.':''} Provider charges may apply.`;
   }
   collect(cx, jobs) {
     this.work(cx, async () => {
@@ -526,7 +581,7 @@ export default class Workshop extends View {
         nav('project'+i,p.name,hosts[p.host].title+'  ·  Team of '+membersFor(projectKey(p.host,p.path)).length,
           this.host===p.host && this.dirs[p.host].value()===p.path,()=>this.load(p))));
     } else if (tab==='pipelines') {
-      list.child(button('pipeline-empty','+  New pipeline',()=>this.openPipeline({name:'',host,nodes:[],autoAdvance:false}),true));
+      list.child(button('pipeline-empty','+  New pipeline',()=>this.openPipeline({name:'',host,nodes:[]}),true));
       const chains=pipelines();
       if (chains.length) heading('SAVED PIPELINES').children(chains.map(p=>
         nav('pipeline-'+p.id,p.name,`${p.pipeline.nodes.length} workflows · ${hosts[p.host].title}`,
@@ -626,9 +681,12 @@ export default class Workshop extends View {
         .child(button('open-team',goal?'Send to Manager':'Open team',cx=>this.team(cx),true,'Reuse a matching team or open the selected members.')));
   }
   flowName() {
+    const count=!this.pipeline && this.source ? saved().find(r=>r.id===this.source)?.steps.length : undefined;
+    const changed=count!=null && count!==this.lines.length;
     return row().child(slot(field(this.name,33)))
+      .when(changed,el=>el.child(text(`${this.lines.length} in draft · ${count} saved`,theme().blocked)))
       .when(!this.pipeline && this.host!=='all' && !this.lines.some(s=>s.studio || s.cli || s.io),el=>el.child(button('import-team','Use flow as team',cx=>this.useAsTeam(cx),false,'Copy distinct roles, step settings and instructions into this project’s team.')))
-      .child(button('save',this.source?'Update':'Save',()=>this.save(false)))
+      .child(button('save',this.source?'Update':'Save',()=>this.save(false),changed))
       .when(Boolean(this.source),e=>e.child(button('copy','Duplicate',()=>this.save(true),false,'Enter a new name first'))
         .child(button('del',this.remove?'Confirm deletion':'Delete',()=>{
           if (!this.remove) { this.remove=true; return; }
@@ -667,7 +725,7 @@ export default class Workshop extends View {
       .child(v_flex().flex_1().min_h(0).id('model-stages').overflow_y_scrollbar().gap(8)
         .children(this.lines.map((s,i)=>v_flex().gap(4).flex_none()
           .child(text(`${i+1}   ${captions[i]}`,t.accent,12.5).font_medium()).child(field(s.note,56,true))))
-        .child(this.titleField()).child(label('MODEL BRIEF  /  PER RUN · NOT SAVED')).child(field(this.task,66,true)))
+        .child(this.titleField()).child(label('MODEL BRIEF  /  PER RUN · NOT SAVED')).child(this.taskField(host,66)))
       .child(row().child(slot(text('New folder per run · CLI quotas apply',t.muted,11.5)))
         .child(button('probe','Check setup',cx=>this.check(cx),false,'No generation or model calls'))
         .child(button('run',this.autoAdvance?'Start production':'Start first stage',cx=>this.launch(cx),true)));
@@ -712,8 +770,7 @@ export default class Workshop extends View {
           this.lines[0].io={...this.lines[0].io,value:match.steps[0].io.value};
           this.message='Selected the most recent completed model in this workspace.';
         }))))
-      .when(!this.teamMode,el=>el.child(this.titleField()).child(row().child(slot(field(this.task, this.host === 'all' ? 48 : 56, true)))
-        .child(this.wand.button('task',this.task,'task',4000,hosts[taskHost],projectModel(taskHost,this.dirs[taskHost].value()))))
+      .when(!this.teamMode,el=>el.child(this.titleField()).child(this.taskField(taskHost,this.host==='all'?48:56))
       .child(row().child(checkbox('auto-advance',this.autoAdvance,'Auto',on=>{this.autoAdvance=on;},'Send final reports without manual review. Keep the Mission Control tab open.'))
         .child(checkbox('loop',this.loop,'Loop',on=>{this.loop=on;},'Pass the last report to stage one of the next cycle. Each cycle starts new agents.'))
         .when(this.loop,e=>e.child(label('CYCLES')).child(div().w(48).child(field(this.cycles,28)).tooltip('2–999 cycles. Blank repeats until stopped.')))
@@ -756,7 +813,7 @@ export default class Workshop extends View {
     const next = !flow.closed && !flow.finished && (groups[idx] || (repeat(flow) ? groups[0] : null)), auto = automatic(flow);
     const first = jobs[0].step, h = hosts[first.host], live = terminals();
     const rig=rigFromRun(flow), title=runTitle(flow), paths=runPaths(flow);
-    const legacy=flow.finished && !flow.outputs && flow.steps.some(s=>s.studio || s.cli || fileOutput(s));
+    const legacy=canOrganize(flow);
     const state = flow.finished ? 'Complete' : flow.closed ? 'Archived' : flow.paused ? 'Paused' : auto ? (deckPane() ? 'Auto' : 'Open Mission Control to run Auto') : 'Manual';
     return v_flex().size_full().gap(10)
       .child(row().child(slot(text(title,t.foreground,16).font_semibold().tooltip(title))).child(text(`${state}  ·  Stage ${idx} / ${groups.length}`, t.accent))
@@ -773,7 +830,7 @@ export default class Workshop extends View {
           const updated=await organizeRun(flow);
           this.output.set_value('');this.collected=null;
           this.message='Organized under '+runPaths(updated)+'. Original files kept.';
-        }),false,'Copy completed outputs into a named task folder. Existing links keep working.'))))
+        }),false,'Copy completed outputs into lowercase folders with their original IDs. Existing links keep working.'))))
       .child(div().max_h(65).id('task').overflow_y_scrollbar().p(10).rounded(8).bg(t.surface).child(flow.task))
       .child(v_flex().id('jobs').max_h(176).min_h(40).overflow_y_scrollbar().gap(4).children(flow.rounds.flatMap((round, k) => round.map(j => {
         const term = liveFor(j,live), h = hosts[j.step.host], state = term?.status;
@@ -782,6 +839,9 @@ export default class Workshop extends View {
           .child(slot(text(j.error || j.step.note, j.error ? t.blocked : t.muted, 11.5).tooltip(j.error || j.step.note)))
           .when(Boolean(j.note), el => el.child(div().max_w(230).child(text(j.note, t.accent, 11).tooltip(j.note))))
           .child(text(status[state] || (term ? 'Starting' : j.address || 'Waiting'), t[state] || t.muted))
+          .when(k===idx-1 && canRetry(flow,j,live),el=>el
+            .when(j.step.cli && j.step.io?.output==='image',e=>e.child(button('generator-'+j.id,'Change generator',()=>this.changeGenerator(flow,j),false,'Choose a different model or image CLI for this run only')))
+            .child(button('retry-'+j.id,'Retry step',cx=>this.retry(cx,flow,j),true,`Launch this step again with the same input.${flow.autoAdvance?' Auto will resume.':''} Provider charges may apply.`)))
           .when(Boolean(term), e => e.child(button('view'+j.id,'Open', () => {
             run(panes().some(p => p.terminal === term.address) ? 'pane.focus' : 'terminal.peek', { terminal: term.address });
           })));
@@ -839,6 +899,6 @@ export default class Workshop extends View {
           },false,'Open the live graph in a tab. Your draft stays here.')))
         .child(div().flex_1().min_h(0).child(current ? this.monitor(current) : this.editor()))
         .child(text(this.message || (current?.finished && !this.collected ? 'Complete · Collect reports to read the final results.' :
-          this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? t.accent : t.muted, 11.5).tooltip(this.message || '')));
+          this.links.length ? `Sync · ${this.links.length} projects` : 'Agents with write access can change files. Project sync is optional.'), this.message ? this.message===this.saveError?t.blocked:t.accent : t.muted, 11.5).flex_shrink_0().tooltip(this.message || '')));
   }
 }

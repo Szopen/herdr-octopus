@@ -9,7 +9,7 @@ export const toolNames = {
   lsp:'Use language server tools', edit:'Edit files', write:'Write files', bash:'Run shell commands', ast_edit:'Apply structural code edits',
 };
 export const risky = t => ['write','edit','bash','ast_edit','lsp'].includes(t);
-export const canEdit = s => s.profile ? s.profile.tools.some(risky) : s.role === 'developer' || s.type?.access === 'write';
+export const canEdit = s => Boolean(s.cli) || (s.profile ? s.profile.tools.some(risky) : s.role === 'developer' || s.type?.access === 'write');
 export const availableTools = (role, team, agent = 'omp') => role === 'opinion' ? ['todo','ask'] : agentOf(agent).tools.filter(k => k !== 'team' || (team && role === 'manager'));
 export const projectKey = (host, path) => host + ':' + path.trim().replaceAll('\\','/').replace(/\/+$/,'');
 

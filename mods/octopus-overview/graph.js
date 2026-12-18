@@ -1,4 +1,5 @@
 import { agentTitle } from './agents.js';
+import { cliTitle, ioLabel } from './batch.js';
 import { selection } from './models.js';
 import { presets, roleName } from './roster.js';
 import { stages } from './stages.js';
@@ -32,7 +33,7 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
     const stepIndex = index++, host = hosts[step.host], job = flow.rounds[i]?.[k];
     const live = job && jobs.get(prefix(host) + job.id);
     // The agent the launch will run: the same rule as Octopus, including data saved before agents existed.
-    const planned = selection(host, step.profile, flow.defaults?.[step.host]).agent;
+    const planned = step.cli ? cliTitle(step.cli) : step.studio || agentTitle(selection(host, step.profile, flow.defaults?.[step.host]).agent);
     // A terminal address can be reused. The per-job label or unique name is the identity.
     let state;
     if (job?.error) state = 'error';
@@ -43,9 +44,9 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
     else state = job.address ? 'closed' : 'starting';
     // Herdr names a launched agent by its runtime (omp, Node.js), so the label and then the plan come first.
     return { ...live, id:(preview ? 'draft:' : 'flow:'+flow.id+':')+stepIndex,
-      edit:preview ? {stepIndex} : {flowId:flow.id,stepIndex}, preview,
-      state, host:host.title, name:roleName(step) || step.role, agent:live?.launched || (planned && agentTitle(planned)) || live?.program,
-      stage:i+1, task:flow.task, note:step.note, error:job?.error, path:flow.paths?.[step.host] || live?.path };
+      edit:step.studio ? undefined : preview ? {stepIndex} : {flowId:flow.id,stepIndex}, preview, cli:Boolean(step.cli),
+      state, host:host.title, name:roleName(step) || step.role, agent:live?.launched || planned || live?.program,
+      stage:i+1, task:flow.task, note:step.io ? `${ioLabel(step)}\n${step.note}` : step.note, error:job?.error, path:flow.paths?.[step.host] || live?.path };
   }));
   const {id,name,task,closed,autoAdvance=false,loop=false,cycle=1,paused=false,finished=false,issue} = flow;
   return {id,name,task,closed,autoAdvance,loop,cycle,paused,finished,issue,stage:flow.rounds.length,columns,preview};

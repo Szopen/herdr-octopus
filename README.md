@@ -73,6 +73,16 @@ Every role runs on the agent you choose for it. The default comes from the machi
 - **Claude Code prompts.** A folder Claude Code has not seen shows its trust prompt in the terminal. Once you trust a folder, its own `.claude/settings.json` still loads, and hooks defined there run in every role. Octopus sets each session to keep asking before edits, shell commands and web access, even if that file allows them. Because each Octopus session keeps asking, a “don’t ask again” answer, which Claude Code saves to `.claude/settings.local.json` in the project, does not stop those prompts in later Octopus sessions.
 - **Windows.** Claude Code on a Windows controller is untested.
 
+### External CLI agents and AGY images
+
+In **Team**, select the machine and project folder, then **CLI agents → AGY Image**. Install and sign in to Antigravity CLI (`agy`) on that machine first. Optionally choose **AGY models**, enter an image brief, and click **Launch**. For example: “Generate a square game icon of a brass compass on a navy background, no text.” Review the result in the AGY tab. The preset requests a real image in AGY’s conversation artifacts and its file path, not a project edit. Image availability and charges depend on the account and model.
+
+For another interactive agent choose **+ Custom**. Enter its name, executable on the selected computer (native `.exe` on Windows), arguments as a JSON array, and optional instructions. Use exactly one `"{prompt}"` element, for example `["--prompt-interactive","{prompt}"]`. Octopus passes the instructions and task as a single argument without a shell. **Save preset** remembers the configuration for that machine, not the task. Do not store secrets in arguments or instructions.
+
+To make a teammate, add a role such as Image Artist under **Edit team**, save the roster, then click **CLI** beside the role and **Save and assign**. Each assignment keeps a project-specific copy. Open a new team and confirm the initial role introduction. **Edit CLI → Restore managed agent** brings back the previous managed profile. Existing sessions are unchanged.
+
+Only use trusted programs. External agents use their own permissions, skills, hooks and MCP servers, not Octopus tool restrictions. Manager dispatch requires an interactive CLI that reports status via OSC 7501 (supported by AGY); a busy or unreported terminal cannot receive assignments. The manager and staged flows still use OMP or Claude Code.
+
 ## Manager-led teams
 
 ![A seven-agent team on the studio computer, with one manager connected directly to six specialists](team.png)
@@ -130,9 +140,23 @@ Both options are off by default and saved with the flow.
 - **Pause Auto** to collect and edit a handoff, then **Approve and continue** to send your edits. **Resume Auto** uses the original reports instead. Closing the tab suspends monitoring; reopening it can resume automatic runs. Pause or archive before closing if you do not want this.
 - **Loop** sends the last stage’s report back to stage one with the original task. Set a total of 2–999 cycles (default 3), or clear the limit to repeat until stopped. Without Auto you approve each handoff, including the next cycle. **Stop loop** finishes the current cycle without repeating. Each cycle opens fresh terminals and can incur further charges. Archiving stops future launches, not running agents.
 
+### 3D model production
+
+On the selected host, install and sign in to `agy` and `codex`. Codex must offer `gpt-6.3-astra` with image input. Prepare a dedicated folder under the configured project root, for example `mkdir model-studio && cd model-studio && npm install --ignore-scripts --save-exact three@0.187.0`. Use Node.js 22+ for this workflow.
+
+Select the host, then **Starter flows → Game asset · Image to GLB**. This is a regular **Staged flow** with Auto on. Set the workspace and choose **Check setup** to check the CLIs and Three.js without generating anything. Edit the steps and choose **Save**. Reopen it under **Saved flows** to **Update** it, or change its name and **Duplicate** it. The model brief is per run, not part of the template.
+
+The original **+ 3D model flow** still works. Choose **Edit as staged flow** there to copy its instructions, workspace and current brief into an independent staged draft. Saving it does not change the original or any running job.
+
+Enter the object description and choose **Start first stage**. Keep Mission Control open for Auto. A read-only Codex planner writes the specification. AGY uses its built-in image generator and must return a new conversation artifact; its CLI does not expose a separate Nano Banana version selector. Codex receives the image itself, builds `model.mjs`, and runs `node export.mjs` inside its workspace-write sandbox. Octopus checks the exported `model.glb` for embedded geometry before reporting success. Collect the last report for the output paths. The flow stops on a missing reference or failed export. Review generated code before running it outside the sandbox.
+
 ### Build a reusable flow
 
 Choose **New flow** or edit a starter. Add a stage or parallel step, click its number to change grouping, and move or remove rows. Equal numbers run together. A stage permits up to four parallel readers. Agents with write, shell or language-server tools run in a stage of their own. Saving stores step settings and paths, not the shared task. Archiving a run does not close its terminals.
+
+Click the role to change it, or the agent beside it to configure the step. **Managed → Edit managed profile** opens OMP or Claude Code settings, including tools and skills. **Codex**, **AGY** and **Custom CLI** run one step at a time with their own permissions and billing. Use a trusted non-interactive executable that prints its answer and exits. Give it a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Never put credentials in saved arguments. Second Opinion stays managed and text-only.
+
+Every step receives the task. **Previous** adds the last stage’s reports; **Task only** omits them; **Text** adds fixed text instead. For an image, code, GLB or other file, enter a project-relative path or leave it blank to use the preceding stage’s matching output on the same computer. File inputs include the previous reports too. File outputs go under `octopus-output/<job ID>/` in the project. The filename must not contain folders. Managed steps need the corresponding read or write permissions. CLI and file settings cannot be converted into a team.
 
 ## Connect more computers
 

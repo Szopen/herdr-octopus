@@ -1,0 +1,124 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const runtime = fileURLToPath(new URL('../runtime/', import.meta.url));
+const io = settings => ({input:'previous',value:'',output:'text',filename:'',three:false,...settings});
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+function fixture(t, isolateReports = false) {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(),'octopus-batch-')));
+  t.after(() => rmSync(tmp, {recursive:true,force:true}));
+  const cwd = join(tmp,'project with spaces');
+  mkdirSync(cwd);
+  const install = isolateReports ? join(tmp, 'runtime') : runtime;
+  if (isolateReports) {
+    mkdirSync(install);
+    for (const script of ['batch.mjs','model-studio.mjs','report.mjs']) copyFileSync(join(runtime,script),join(install,script));
+  }
+  const call = (action, spec, ...task) => {
+    const result = spawnSync(process.execPath,[join(install,'batch.mjs'),action,JSON.stringify(spec),...task],
+      {cwd,encoding:'utf8',timeout:5000});
+    if (result.error) throw result.error;
+    return result;
+  };
+  const ok = (...args) => {
+    const result = call(...args);
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout.trimEnd();
+  };
+  const fail = (error, ...args) => {
+    const result = call(...args);
+    assert.equal(result.status,1,result.stdout);
+    assert.match(result.stderr,error);
+  };
+  return {tmp,cwd,call,ok,fail,report:job=>JSON.parse(readFileSync(join(install,'reports',`${job}.json`),'utf8'))};
+}
+
+const junction = (target, link) => symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+test('preflight defers a blank artifact source but rejects explicit escapes and disguised images', t => {
+  const {tmp,cwd,ok,fail} = fixture(t);
+  const input = value => ({io:io({input:'image',value})});
+  ok('check',input(''));
+  assert.ok(!existsSync(join(cwd,'octopus-output')));
+  const image = join(tmp,'frame.png');
+  writeFileSync(image,png,'base64');
+  fail(/project-relative/,'check',input(image));
+  fail(/project-relative/,'check',input('nested\\..\\frame.png'));
+  junction(tmp,join(cwd,'linked'));
+  fail(/real artifact directory/,'check',input('linked/frame.png'));
+  writeFileSync(join(cwd,'fake.png'),'a text file with an image extension');
+  fail(/PNG, JPEG or WebP/,'check',input('fake.png'));
+  copyFileSync(image,join(cwd,'frame.png'));
+  ok('check',input('frame.png'));
+  copyFileSync(image,join(cwd,'frame, copy.png'));
+  fail(/paths cannot contain commas/,'check',{...input('frame, copy.png'),cli:{agent:'codex',model:'gpt-6.3-astra'}});
+});
+
+test('managed output instructions give the exact destination and never verify a substituted job directory', t => {
+  const {tmp,cwd,ok,fail} = fixture(t);
+  const job = 'abcdef1234', spec = {job,io:io({input:'text',value:'$(not a shell command)\nsecond line',output:'code',filename:'review.mjs'})};
+  const dir = join(cwd,'octopus-output',job), path = join(dir,'review.mjs');
+  const {instructions} = JSON.parse(ok('prepare',spec));
+  assert.ok(instructions.includes(path));
+  assert.ok(instructions.includes(spec.io.value));
+  fail(/regular code artifact/,'verify',spec);
+  writeFileSync(path,'throw new Error("generated code must not run");');
+  assert.deepEqual(JSON.parse(ok('verify',spec)),{path});
+  rmSync(dir,{recursive:true});
+  writeFileSync(join(tmp,'review.mjs'),'outside the stage directory');
+  junction(tmp,dir);
+  fail(/real artifact directory/,'verify',spec);
+});
+
+test('blank image input consumes the actual AGY reference and rejects an ambiguous or mismatched source', t => {
+  const {cwd,ok,fail} = fixture(t);
+  const source = {job:'source1234',io:io({output:'image'})};
+  const job = 'target1234', spec = {job,source,io:io({input:'image'})};
+  ok('prepare',{...source,cli:{agent:'agy',model:''}});
+  const dir = join(cwd,'octopus-output',source.job), path = join(dir,'reference.png');
+  writeFileSync(path,png,'base64');
+  assert.ok(JSON.parse(ok('prepare',spec)).instructions.includes(path));
+  fail(/No matching code/,'prepare',{...spec,io:io({input:'code'})});
+  writeFileSync(join(dir,'reference.jpg'),png,'base64');
+  fail(/one generated AGY reference/,'prepare',spec);
+});
+
+test('custom argv keeps literal tokens intact and publishes the validated path before stdout', t => {
+  const {cwd,ok,fail,report} = fixture(t,true);
+  const job = 'custom1234', input = join(cwd,'input; with spaces.txt');
+  const output = join(cwd,'octopus-output',job,'reply.json');
+  writeFileSync(input,'artifact input');
+  const program = `import { writeFileSync } from 'node:fs';
+    const [prompt,input,output,model,literal] = process.argv.slice(1);
+    writeFileSync(output, JSON.stringify({prompt,input,model,literal,cwd:process.cwd()}), {flag:'wx'});
+    console.log('Short final summary.');`;
+  const cli = {agent:'custom',name:'Node',bin:process.execPath,model:'test model',args:[
+    '--input-type=module','-e',program,'--','{prompt}','{input}','{output}','{model}','literal; $(echo {input})']};
+  const spec = {job,cli,role:'Reviewer',brief:'Check the decision.',io:io({input:'file',value:'input; with spaces.txt',output:'file',filename:'reply.json'})};
+  ok('check',{...spec,job:undefined});
+  fail(/fully qualified absolute path/,'check',{cli:{...cli,bin:'./agent'}});
+  const task = 'Project task\nPrior handoff: inspect the edge cases.';
+  const text = ok('run',spec,task);
+  assert.equal(text,`Artifact: ${output}\nShort final summary.`);
+  assert.deepEqual(report(job),{job,text});
+  const received = JSON.parse(readFileSync(output,'utf8'));
+  assert.deepEqual({...received,prompt:undefined},{input,model:cli.model,literal:'literal; $(echo {input})',cwd,prompt:undefined});
+  for (const value of [task,spec.role,spec.brief,input,output]) assert.ok(received.prompt.includes(value));
+});
+
+test('stdout cannot stand in for a missing requested file', t => {
+  const {fail,report} = fixture(t,true);
+  const job = 'failed1234';
+  const cli = {agent:'custom',name:'Node',bin:process.execPath,model:'',args:['-e',"console.log('Pretend output');",'--','{prompt}']};
+  fail(/regular file artifact/,'run',{job,cli,io:io({output:'file',filename:'missing.txt'})},'Produce a file.');
+  const result = report(job);
+  assert.equal(result.job,job);
+  assert.match(result.error,/regular file artifact.+missing\.txt/);
+  assert.ok(!Object.hasOwn(result,'text'));
+});

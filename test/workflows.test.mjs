@@ -82,6 +82,22 @@ test('one machine can run a four-step recipe without any remote config', async (
   assert.deepEqual(stages(local.recipes[0].steps).map(g=>g.length),[3,1]);
 });
 
+test('file inputs cannot silently bind across hosts, types or stage boundaries',()=>{
+  const producer={...step(0,'designer'),cli:{agent:'agy',model:''},io:{input:'previous',output:'image',filename:'',value:'',three:false}};
+  const consumer={...step(1,'developer'),cli:{agent:'codex',model:'vision'},io:{input:'image',output:'text',filename:'',value:'',three:false}};
+  assert.throws(()=>validate([producer,consumer]),/preceding stage on this machine/);
+  consumer.host=0;
+  assert.throws(()=>validate([producer,step(0,'plan'),consumer]),/preceding stage/);
+  assert.throws(()=>validate([producer,{...consumer,io:{...consumer.io,input:'code'}}]),/code from the preceding stage/);
+  assert.throws(()=>validate([consumer]),/preceding stage/);
+  assert.throws(()=>validate([producer,{...consumer,parallel:true}]),/own stage/);
+  for (const value of ['../outside.jpg','/other/image.jpg','x\\\\..\\\\other.jpg','C:\\\\other.jpg']) {
+    assert.throws(()=>validate([{...consumer,io:{...consumer.io,value}}]),/project-relative/);
+  }
+  consumer.io.value='references/telescope.jpg';
+  validate([consumer]);
+});
+
 test('routing to either local or a single remote preserves the distributed recipe', () => {
   const steps = recipes[0].steps;
   for (const machine of [0,1,2]) assert.deepEqual(route(steps,machine).map(s=>s.host),Array(4).fill(machine));
@@ -590,6 +606,27 @@ test('openTeam starts a mixed team with hc run, the manager with a goal last', a
   assert.deepEqual([reviewer[0],reviewer.indexOf('--')],['claude',-1]);
   assert.deepEqual([manager[0],manager.at(-1)],['omp','Team goal:\n'+goal]);
   assert.deepEqual(result,{space:'sp'+team,name:dir.split('/').pop(),tabs:members.map((m,i)=>({id:'t'+team+i,name:m.title}))});
+});
+
+test('a remote image role refuses a missing program or a stale roster before launching anyone', async ()=>{
+  const members=roster(['manager','designer'],[]);
+  const {imageAgent}=await import(new URL('external.js',mod));
+  const profiles={designer:{external:{...imageAgent,revision:'v2'}}};
+  const runs=[];
+  const fake=async (bin,args,opts)=>{
+    if (args[0]==='-e') {
+      assert.equal(opts.on,'build');
+      assert.equal(opts.cwd,dir.replaceAll('\\','/'));
+      return {code:0,stdout:''};
+    }
+    if (bin==='hc') runs.push(args);
+    return exec(bin,args,opts);
+  };
+  const open=live=>openTeam(2,paths,live,launch,fake,read,profiles,null,members,()=>true);
+  await assert.rejects(open([]),/build: cannot run agy/);
+  const old=JSON.stringify([['manager','Agent Manager'],['designer','Designer','v1']]);
+  await assert.rejects(open([{address:'build/t1',state:'live',cwd:dir,labels:{'octopus.team':id,'octopus.roster':old}}]),/New team/);
+  assert.deepEqual(runs,[]);
 });
 
 test('openTeam prepares and starts nothing when preflight fails', async () => {

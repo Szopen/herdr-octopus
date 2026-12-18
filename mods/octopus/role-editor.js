@@ -59,10 +59,14 @@ export class RoleEditor {
   choose(m) {
     if (this.line) {
       const changed=this.line.role!==m.role;
-      if (changed && this.line.profile && this.confirm!==m.role) {
-        this.confirm=m.role;this.message='Changing roles resets this step’s profile. Select the role again to confirm.';return;
+      const textOnly=m.role==='opinion' && (this.line.cli || this.line.io);
+      if (changed && (this.line.profile || textOnly) && this.confirm!==m.role) {
+        this.confirm=m.role;this.message=textOnly?'Second Opinion resets CLI and file settings. Select again to confirm.':'Changing roles resets this step’s profile. Select the role again to confirm.';return;
       }
-      if (changed) delete this.line.profile;
+      if (changed) {
+        delete this.line.profile;
+        if (textOnly) { delete this.line.cli; delete this.line.io; }
+      }
       this.line.role=m.role;
       if (m.type) this.line.type=m.type; else delete this.line.type;
       this.finish(`${m.title} selected. Review the step instructions and save the flow.`);return;

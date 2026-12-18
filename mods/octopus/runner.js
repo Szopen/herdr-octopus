@@ -1,8 +1,10 @@
 import { checking, exec, readTextFile, setShared, shared, terminals } from 'herdr';
-import { hosts, collect, folder, launchArgs, preflight } from './flow.js';
+import { hosts, collect, folder, launchArgs, preflight, studioCommand } from './flow.js';
 import { agentCommand, baseProfile } from './profiles.js';
 import { stages } from './stages.js';
 import { agentTitle } from './agents.js';
+import { roleName } from './roster.js';
+import { batchCall, batchCommand, cliTitle, needsRuntime, sourceIndex } from './batch.js';
 
 export const uid = () => Date.now().toString(16) + Math.floor(Math.random() * 0x10000000).toString(16).padStart(7, '0');
 export const history = () => shared('octopus.history') || [];
@@ -40,12 +42,33 @@ export async function launchStage(flow, handoff, auto = false, stopped = () => f
   if (flow.closed || flow.finished || (wrap && !repeat(flow))) throw new Error('This run is complete.');
   const group = groups[wrap ? 0 : flow.rounds.length];
   const jobs = group.map(step => ({step, id:uid()}));
-  await preflight(first ? flow.steps : group, flow.paths, exec, flow.defaults);
+  const previous=first || wrap ? [] : flow.rounds.at(-1);
+  const previousSteps=previous.map(j=>j.step);
+  if (first || !flow.steps[0].studio) await preflight(first ? flow.steps : group, flow.paths, exec, flow.defaults,false,previousSteps);
   const launches = await Promise.all(jobs.map(async job => {
     const s = job.step, h = hosts[s.host];
+    if (s.studio) {
+      const runId=first || wrap ? job.id : flow.rounds[0][0].id;
+      const command={agent:s.studio,session:job.id,argv:studioCommand(h,s.role,runId,job.id),promptArgs:[]};
+      return {argv:launchArgs(job,flow,handoff,command,auto),agent:s.studio};
+    }
+    const cwd=folder(s,flow.paths);
+    let instructions;
+    if (needsRuntime(s)) {
+      const from=previous[sourceIndex(s,previousSteps)];
+      const spec={job:job.id,cli:s.cli,io:s.io,role:roleName(s),brief:s.type?.brief,
+        source:from && {job:from.id,io:from.step.io}};
+      if (s.cli) {
+        const command={agent:cliTitle(s.cli),session:job.id,argv:batchCommand(h,'run',spec),promptArgs:[]};
+        return {argv:launchArgs(job,flow,handoff,command,auto),agent:command.agent};
+      }
+      job.cwd=cwd;
+      ({instructions}=await batchCall(h,cwd,exec,'prepare',spec));
+    }
     const profile = s.profile || await baseProfile(h,s.role,false,readTextFile,s.type);
-    const command = await agentCommand(h,folder(s,flow.paths),s.role,profile,exec,
+    const command = await agentCommand(h,cwd,s.role,profile,exec,
       {project:flow.defaults[s.host],type:s.type,parallel:group.length>1,job:job.id,session:job.id});
+    command.instructions=instructions;
     if (command.notes.length) job.note = command.notes.join(' ');
     return {argv:launchArgs(job,flow,handoff,command,auto), agent:command.agent};
   }));
@@ -81,7 +104,7 @@ async function advance(flow, stopped) {
       if (!job.address && Date.now()-flow.started < 100000) return;
       if (terminal?.status === 'working' || terminal?.status === 'blocked') return;
     }
-    const report = await collect(jobs,readTextFile,true);
+    const report = await collect(jobs,readTextFile,true,exec);
     if (stopped() || !unchanged(flow)) return;
     if (!report) {
       if (Date.now()-flow.started > 30000 && jobs.some(j=>!liveFor(j,live))) throw new Error('Terminal unavailable. Check the missing final report before resuming.');

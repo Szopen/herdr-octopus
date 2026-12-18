@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 // The installer puts these files beside graph.js in the Overview mod.
 const dir = await mkdtemp(join(tmpdir(), 'octopus overview '));
 after(() => rm(dir, {recursive:true,force:true}));
-for (const [from,to] of [['mods/octopus-overview/graph.js','graph.js'],['mods/octopus/roster.js','roster.js'],
+for (const [from,to] of [['mods/octopus-overview/graph.js','graph.js'],['mods/octopus/roster.js','roster.js'],['mods/octopus/batch.js','batch.js'],
   ['mods/octopus/stages.js','stages.js'],['mods/octopus/models.js','models.js'],['runtime/agents/meta.mjs','agents.js']]) {
   await copyFile(new URL('../'+from,import.meta.url),join(dir,to));
 }

@@ -2,6 +2,7 @@ import { hosts, step, folder, preflight, validate } from './flow.js';
 import { projects as favorites } from './hosts.js';
 import { agentCommand, baseProfile } from './profiles.js';
 import { roster } from './roster.js';
+import { cliCommand } from './external.js';
 
 export const teamSteps = () => [
   step(0,'manager','Break down the task and clarify responsibilities and acceptance criteria.'),
@@ -17,6 +18,7 @@ export const canDelegate = (members, profiles) => members.length > 1 && members.
 // Copy, never mutate, the flow. Notes are responsibilities, not automatic tasks.
 export async function projectTeam(host, steps, types, readTextFile) {
   if (!hosts[host]) throw new Error('Select one machine for the team.');
+  if (steps.some(s=>s.cli || s.io || s.studio)) throw new Error('Keep this as a staged flow: converting it to a team would discard CLI settings or file handoffs.');
   const ids = steps.map(s=>s.role);
   const members = roster(ids,types);
   if (!ids.includes('manager') || ids.length<2) throw new Error('Include an Agent Manager and at least one teammate.');
@@ -33,14 +35,19 @@ export async function projectTeam(host, steps, types, readTextFile) {
   return {ids,profiles};
 }
 
-const signature = members => JSON.stringify(members.map(m => [m.key,m.title]));
+// An external binding changes both the program and the manager's description of the peer.
+const signature = members => JSON.stringify(members.map(m => m.external ? [m.key,m.title,m.external.revision] : [m.key,m.title]));
 // launch: differs on every openTeam call. prepare replaces the folder of a session ID it is given again,
 // and a member whose terminal looked closed may still be using its files.
 export async function teamArgs(host, cwd, id, member, profile, exec, project, members, launch, goal = '') {
   const h = hosts[host], index = members.indexOf(member), prefix = 's' + id + index;
   const session = prefix + launch.slice(prefix.length - 40);
-  const command = await agentCommand(h,cwd,member.role,profile,exec,{teamId:id,project,type:member.type,members,session});
-  const task = [profile.first && 'Initial task:\n'+profile.first, member.role==='manager' && goal && 'Team goal:\n'+goal].filter(Boolean);
+  const external=member.external;
+  const command = external ? {
+    agent:external.name, session,
+    argv:await cliCommand(h,cwd,external,`You are the ${member.title} in an Octopus team. ${member.brief}\nAcknowledge readiness only. Wait for an assignment from the manager or user before doing any work.`,exec),
+  } : await agentCommand(h,cwd,member.role,profile,exec,{teamId:id,project,type:member.type,members,session});
+  const task = external ? [] : [profile.first && 'Initial task:\n'+profile.first, member.role==='manager' && goal && 'Team goal:\n'+goal].filter(Boolean);
   return ['run','--bg','--json','--no-parent','--cwd',cwd, ...(h.on ? ['--on',h.on] : []), '--name',member.key + '-' + id,
     '--label', 'herdr.space=sp' + id, '--label', 'herdr.tab=t' + id + index,
     '--label','octopus.team=' + id, '--label','octopus.role=' + member.key, '--label','octopus.roster='+signature(members),
@@ -59,6 +66,13 @@ export function teamTerminals(host, path, live) {
 
 export async function openTeam(host, paths, live, newId, exec, readTextFile, profiles, project, members, approve, goal = '') {
   if (!hosts[host]) throw new Error('Choose one machine for the team.');
+  if (profiles.manager?.external) throw new Error('The manager requires a managed agent with the team tool.');
+  members=members.map(m=>{
+    const external=profiles[m.role]?.external;
+    if (!external) return m;
+    if (!external.revision) throw new Error(`Reassign the CLI agent for ${m.title}.`);
+    return {...m,external,brief:`${external.name} (external CLI): ${m.brief}`};
+  });
   if (goal && !canDelegate(members,profiles)) throw new Error('Select a manager with the team tool and at least one teammate.');
   if (goal.length>4000) throw new Error('Keep the team goal under 4,001 characters.');
   const cwd = folder(step(host,'manager'), paths).replaceAll('\\','/');
@@ -80,9 +94,10 @@ export async function openTeam(host, paths, live, newId, exec, readTextFile, pro
   const managerTerminal = matching.find(t => t.labels['octopus.team']===id && t.labels['octopus.role']==='manager');
   if (goal && managerTerminal && managerTerminal.labels['octopus.dispatch']!=='on') throw new Error('This manager was not started with team dispatch. Choose + New team.');
   if (missing.length) {
-    const initial = missing.filter(m => profiles[m.role]?.first);
+    const initial = missing.filter(m => m.external || profiles[m.role]?.first);
     if (initial.length && !approve(initial)) return null;
-    await preflight(missing.map(m => ({...step(host,m.role),type:m.type,profile:profiles[m.role]})), paths, exec, {[host]:project}, true);
+    const managed=missing.filter(m=>!m.external);
+    if (managed.length) await preflight(managed.map(m => ({...step(host,m.role),type:m.type,profile:profiles[m.role]})), paths, exec, {[host]:project}, true);
     // A manager with an initial assignment must not dispatch before its peers exist.
     const manager=missing.findIndex(m=>m.role==='manager');
     if ((goal || profiles.manager?.first) && manager>=0) missing.push(...missing.splice(manager,1));

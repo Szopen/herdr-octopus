@@ -373,6 +373,62 @@ test('a launch note is in the message after a stage starts and stays on its job 
   } finally { hosts[0].mcp = false; world.shared = new Map(); }
 });
 
+test('AGY sends a multiline brief as one interactive argument, never storing it in a reusable preset', async t=>{
+  const {editor}=flowFixture(t);
+  editor.teamMode=true;
+  const brief='A brass compass\n--model other $(echo surprise)';
+  world.exec=async (bin,argv)=>argv[0]==='-e' ? {code:0,stdout:'/tools/agy'} :
+    {code:0,stdout:'gemini-test\tGemini Test\n'};
+  await click(editor,'cli-launch');
+  await click(editor,'cli-models');
+  await click(editor,'cli-model0');
+  editor.cli.task.set_value(brief);
+  await click(editor,'cli-save');
+  await click(editor,'cli-use');
+  const [action,launch]=world.runs.at(-1);
+  assert.equal(action,'space.new');
+  assert.equal(launch.folder,dir);
+  assert.deepEqual(launch.argv.slice(0,-1),['/tools/agy','--model','gemini-test','--prompt-interactive']);
+  assert.match(launch.argv.at(-1),/image generation/);
+  assert.ok(launch.argv.at(-1).endsWith(brief));
+  assert.ok(!JSON.stringify([...world.shared]).includes('brass compass'));
+});
+
+test('external team assignments require confirmation, preserve the managed profile and cannot replace the manager',async t=>{
+  const {editor}=flowFixture(t);
+  editor.teamMode=true;
+  const key=profiles.projectKey(0,dir);
+  const managed={...await profiles.baseProfile(hosts[0],'designer',true),first:'Private initial message'};
+  world.shared.set('octopus.profiles',{[key]:{designer:managed}});
+  assert.ok(!render(editor).handlers.has('cli-manager'));
+  await click(editor,'cli-designer');
+  await click(editor,'cli-new');
+  editor.cli.name.set_value('Illustrator');
+  editor.cli.bin.set_value('/tools/artist');
+  editor.cli.args.set_value('["{prompt}","{prompt}"]');
+  await click(editor,'cli-use');
+  assert.match(editor.cli.message,/exactly one/);
+  editor.cli.args.set_value('["-i","{prompt}"]');
+  await click(editor,'cli-use');
+  const launched=[];
+  world.exec=runtime((bin,args)=>{
+    if (args[0]==='-e') return {code:0,stdout:'/tools/artist'};
+    launched.push(args);
+    return reply({state:'live'});
+  });
+  await click(editor,'open-team');
+  assert.match(editor.message,/Illustrator/);
+  assert.deepEqual(launched,[]);
+  await click(editor,'open-team');
+  const peer=launched.find(a=>a.includes('octopus.role=designer'));
+  assert.deepEqual(peer.slice(peer.indexOf('--')+1,-1),['/tools/artist','-i']);
+  assert.match(peer.at(-1),/Designer/);
+  assert.doesNotMatch(peer.at(-1),/Private initial message/);
+  await click(editor,'member-designer');
+  await click(editor,'cli-restore');
+  assert.deepEqual(world.shared.get('octopus.profiles')[key].designer,managed);
+});
+
 function flowFixture(t) {
   const original = {...world};
   const reports = new Map(), launches = [];
@@ -400,6 +456,174 @@ function flowFixture(t) {
   };
   return {editor,launches,current,report,timer,advance:async()=>{timer();await settle();}};
 }
+
+test('studio presets retain edits and independent copies without saving the per-run brief',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'new-studio');
+  editor.dirs[0].set_value(dir);
+  editor.task.set_value('One-off private brief');
+  editor.lines[1].note.set_value('Use a three-quarter view');
+  await click(editor,'save');
+  const original=world.shared.get('octopus.recipes')[0];
+  assert.equal(original.autoAdvance,true);
+  assert.equal(original.paths[0],dir);
+  assert.ok(!JSON.stringify(original).includes('One-off private brief'));
+  editor.lines[2].note.set_value('Under 200 triangles');
+  await click(editor,'save');
+  editor.name.set_value('Variation');
+  editor.lines[1].note.set_value('Front view');
+  await click(editor,'copy');
+  const [copy,updated]=world.shared.get('octopus.recipes');
+  assert.notEqual(copy.id,updated.id);
+  assert.equal(updated.id,original.id);
+  assert.equal(updated.steps[1].note,'Use a three-quarter view');
+  assert.equal(updated.steps[2].note,'Under 200 triangles');
+  await click(editor,'r'+copy.id);
+  assert.equal(editor.lines[1].note.value(),'Front view');
+  assert.equal(editor.task.value(),'');
+});
+
+test('editing a studio preset as ordinary stages leaves its original and task separate',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'new-studio');
+  editor.task.set_value('One-off brief');
+  editor.lines[1].note.set_value('New angle');
+  await click(editor,'save');
+  const original=world.shared.get('octopus.recipes')[0];
+  await click(editor,'as-staged');
+  assert.equal(editor.task.value(),'One-off brief');
+  assert.equal(editor.source,undefined);
+  assert.equal(editor.lines[1].note.value(),'New angle');
+  await click(editor,'agent1');
+  world.exec=()=>reply(['image-host-model']);
+  await click(editor,'step-models');
+  await click(editor,'step-model-0');
+  editor.stepEditor.note.set_value('Front and side views');
+  await click(editor,'step-save');
+  await click(editor,'serial');
+  await click(editor,'agent3');
+  await click(editor,'step-agent-custom');
+  editor.stepEditor.name.set_value('GLB inspector');
+  editor.stepEditor.bin.set_value('inspector');
+  editor.stepEditor.args.set_value('["{input}","{prompt}"]');
+  await click(editor,'step-save');
+  assert.match(editor.stepEditor.error,/requires a file input/);
+  await click(editor,'step-input-glb');
+  await click(editor,'step-save');
+  await click(editor,'save');
+  const [staged,legacy]=world.shared.get('octopus.recipes');
+  assert.deepEqual(legacy,original);
+  assert.notEqual(staged.id,legacy.id);
+  assert.equal(staged.steps.some(s=>s.studio),false);
+  assert.equal(staged.steps[1].cli.model,'image-host-model');
+  assert.equal(staged.steps[1].note,'Front and side views');
+  assert.equal(staged.steps[3].io.input,'glb');
+  assert.equal(staged.steps[3].cli.bin,'inspector');
+  await click(editor,'r'+staged.id);
+  assert.equal(editor.task.value(),'');
+  await click(editor,'agent1');
+  await click(editor,'step-agent-managed');
+  await click(editor,'step-cancel');
+  assert.equal(editor.lines[1].cli.agent,'agy');
+  await click(editor,'agent3');
+  await click(editor,'step-agent-managed');
+  await click(editor,'step-save');
+  assert.equal(editor.lines[3].cli,undefined);
+  assert.equal(editor.lines[3].io.input,'glb');
+});
+
+test('Auto binds the real preceding job, not a reported path, and respects task-only input',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  const calls=[];
+  world.exec=async (bin,args)=>{
+    if (args.at(-2)==='check') return {code:0,stdout:'Available'};
+    assert.equal(bin,'hc');
+    calls.push({spec:JSON.parse(args.at(-2)),prompt:args.at(-1)});
+    return reply({address:'t'+calls.length,state:'live'});
+  };
+  await click(editor,'rmodel');
+  editor.dirs[0].set_value(dir);
+  editor.task.set_value('A telescope');
+  await click(editor,'agent1');
+  await click(editor,'step-input-task');
+  await click(editor,'step-save');
+  await click(editor,'run');
+  report(0,'Excluded report');
+  await advance();
+  assert.doesNotMatch(calls[1].prompt,/Excluded report/);
+  const reference=current().rounds[1][0].id;
+  report(0,'Reference: /somewhere/other.jpg');
+  await advance();
+  assert.equal(calls[2].spec.source.job,reference);
+  assert.equal(calls[2].spec.source.io.output,'image');
+  assert.equal(calls[2].spec.io.three,true);
+  assert.equal(calls[2].spec.cli.model,'gpt-6.3-astra');
+  assert.match(calls[2].prompt,/A telescope/);
+  assert.doesNotMatch(JSON.stringify(calls[2].spec),/other.jpg/);
+  report(0,'GLB export failed',{error:'No mesh'});
+  await advance();
+  assert.equal(current().paused,true);
+  assert.match(current().issue,/No mesh/);
+});
+
+test('a managed file output must exist before Auto sends it to the CLI',async t=>{
+  const {editor,current,report,advance,launches}=flowFixture(t);
+  const original=world.exec;
+  world.exec=(bin,args)=>{
+    if (!args[0].endsWith('/batch.mjs')) return original(bin,args);
+    if (args[1]==='check') return {code:0,stdout:'available'};
+    if (args[1]==='prepare') return reply({instructions:'Write the code to output.js'});
+    if (args[1]==='verify') return {code:1,stderr:'Missing output.js'};
+    throw new Error('Unexpected launch');
+  };
+  editor.load({name:'Code review',host:0,autoAdvance:true,steps:[
+    {...step(0,'developer'),io:{input:'previous',output:'code',filename:'output.js',value:'',three:false}},
+    {...step(0,'reviewer'),cli:{agent:'codex',model:'selected'},io:{input:'code',output:'text',filename:'',value:'',three:false}},
+  ]});
+  editor.task.set_value('Implement and review');
+  await click(editor,'run');
+  assert.match(launches[0],/Write the code to output.js/);
+  report(0,'Done');
+  await advance();
+  assert.equal(current().paused,true);
+  assert.match(current().issue,/Missing output.js/);
+  assert.equal(launches.length,1);
+});
+
+test('auto studio waits for each report, uses the same artifact folder and stops on image failure',async t=>{
+  const {editor,current,advance,report}=flowFixture(t);
+  const calls=[];
+  world.exec=async (bin,args)=>{
+    if (args.at(-1)==='check') return {code:0,stdout:'Available'};
+    calls.push(args.slice(args.indexOf('--')+1));
+    return reply({address:'t'+calls.length,state:'live'});
+  };
+  await click(editor,'new-studio');
+  editor.dirs[0].set_value(dir);
+  await click(editor,'probe');
+  assert.equal(calls.length,0);
+  editor.task.set_value('A brass compass');
+  await click(editor,'run');
+  const folder=current().rounds[0][0].id;
+  await advance();
+  assert.equal(calls.length,1);
+  report(0,'Turquoise needle');
+  await advance();
+  assert.match(calls[1].at(-1),/Turquoise needle/);
+  report(0,'',{error:'Missing image'});
+  await advance();
+  assert.equal(current().paused,true);
+  assert.match(current().issue,/Missing image/);
+  assert.equal(calls.length,2);
+  report(0,'Reference: reference.png');
+  await click(editor,'pause-auto');
+  await advance();
+  assert.deepEqual(calls.map(a=>a.slice(2,4)),[['plan',folder],['designer',folder],['developer',folder]]);
+  assert.ok(calls[2].at(-1).endsWith('Reference: reference.png'));
+  report(0,'model.glb');
+  await advance();
+  assert.equal(current().finished,true);
+});
 
 test('manual remains the default, including old recipes; Loop without Auto requires reviewed text',async t=>{
   const {editor,launches,advance,current,report}=flowFixture(t);
@@ -488,6 +712,36 @@ test('Pause invalidates pending Auto reads; bad job reports pause without dispat
   await click(editor,'archive');await click(editor,'archive');
   await advance();
   assert.equal(launches.length,2);
+});
+
+test('Mission Control can change a queued CLI without touching the current launch or saved recipe',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  const launches=[];
+  world.exec=(bin,args)=>{
+    if (args.at(-2)==='check') return {code:0,stdout:'ready'};
+    launches.push(JSON.parse(args.at(-2)));
+    return reply({address:'t'+launches.length,state:'live'});
+  };
+  await click(editor,'rmodel');
+  editor.dirs[0].set_value(dir);
+  editor.task.set_value('A train');
+  await click(editor,'save');
+  await click(editor,'run');
+  const before=current();
+  world.props={overlay:'edit',inspect:{flowId:before.id,stepIndex:1}};
+  const edit=new Workshop(); edit.init({},cx); await settle();
+  t.after(()=>edit.close());
+  edit.stepEditor.model.set_value('new-image-model');
+  await click(edit,'step-save');
+  assert.equal(current().paused,true);
+  assert.deepEqual(current().rounds,before.rounds);
+  assert.equal(world.shared.get('octopus.recipes')[0].steps[1].cli.model,'');
+  report(0,'Plan');
+  await advance();
+  assert.equal(launches.length,1);
+  await click(edit,'pause-auto');
+  await advance();
+  assert.equal(launches[1].cli.model,'new-image-model');
 });
 
 test('Mission Control edits only the queued profile, pauses Auto and sends assigned skills on resume',async t=>{

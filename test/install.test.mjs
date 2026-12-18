@@ -529,7 +529,7 @@ test('a Claude Code host renders Claude Code commands and installs their MCP and
 });
 
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs', 'roles.mjs',
-  'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs'];
+  'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs', 'model-studio.mjs', 'studio-export.mjs', 'batch.mjs'];
 const repoText = name => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 test('the plan installs every runtime file and gives each mod its generated modules', () => {
@@ -548,7 +548,7 @@ test('the plan installs every runtime file and gives each mod its generated modu
   }
   assert.equal(entry('mods/octopus/roles.js').text, repoText('runtime/roles.mjs'));
   assert.equal(entry('mods/octopus-overview/roles.js').text, repoText('runtime/roles.mjs'));
-  for (const file of ['ui.js', 'roster.js', 'stages.js', 'models.js', 'runner.js', 'flow.js', 'profiles.js']) assert.equal(entry(`mods/octopus-overview/${file}`).text, repoText(`mods/octopus/${file}`));
+  for (const file of ['ui.js', 'roster.js', 'stages.js', 'models.js', 'runner.js', 'flow.js', 'profiles.js', 'batch.js']) assert.equal(entry(`mods/octopus-overview/${file}`).text, repoText(`mods/octopus/${file}`));
   assert.equal(plan.files.some(file => file.key.startsWith('runtime/static/')), false);
   const destinations = plan.files.map(file => file.dest);
   assert.equal(new Set(destinations).size, destinations.length);

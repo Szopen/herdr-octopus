@@ -167,3 +167,67 @@ test('a compact team member can use its native pane when launch metadata was omi
   const graph = snapshot(hosts,[],terminals,[],[],null,panes);
   assert.deepEqual(graph.teams[0].members[0].edit,{host:0,path,role});
 });
+
+const pipelineSteps = [...steps,{...steps[0],role:'developer'},{...steps[1],parallel:false}];
+const pipeline = {id:'saved-pipeline',nodes:[
+  {name:'Model',start:0,count:1,input:'task',output:'glb'},
+  {name:'Rig',start:1,count:2,input:'glb',output:'glb'},
+  {name:'Review',start:3,count:1,input:'glb',output:'text'},
+]};
+const pipelineRun = {id:'model-and-rig',name:'Model and rig',steps:pipelineSteps,task:'Create and rig a model.',pipeline};
+const pipelineRounds = [[steps[0],steps[1]],[steps[2]],[pipelineSteps[3]],[pipelineSteps[4]]]
+  .map((group,i)=>group.map((step,k)=>({step,id:`a1234567${i}${k}`,address:(step.host?'studio/':'')+`t${i}${k}`})));
+const projectPipeline = (run, terminals = []) => snapshot(hosts,[{...pipelineRun,...run}],terminals,[],[]).flows[0];
+const workflowStates = board => board.pipeline.nodes.map(n=>n.state);
+
+test('pipeline workflows count stages and show the current parallel agents and their live activity', () => {
+  const [plan, review] = pipelineRounds[0];
+  const terminals = [
+    {state:'live',address:plan.address,name:'oct-'+plan.id,status:'working',turn:2,labels:{'octopus.agent':'claude'}},
+    {state:'live',address:review.address,name:'oct-'+review.id,status:'working',turn:1,labels:{'octopus.agent':'omp'}},
+  ];
+  const run = {rounds:pipelineRounds.slice(0,1),autoAdvance:true};
+  const active = projectPipeline(run,terminals);
+  assert.deepEqual(workflowStates(active),['working','queued','queued']);
+  assert.deepEqual(active.pipeline.nodes[0].activity.map(n=>[n.agent,n.state,n.turn,n.address,n.stage]),
+    [['Claude Code','working',2,plan.address,1],['OMP','working',1,review.address,1]]);
+  assert.equal(active.columns[0][0].edit,undefined);
+  assert.deepEqual(active.columns[1][0].edit,{flowId:pipelineRun.id,stepIndex:2});
+  terminals[1].status = 'blocked';
+  assert.deepEqual(workflowStates(projectPipeline(run,terminals)),['blocked','queued','queued']);
+
+  terminals[0].status = terminals[1].status = 'done';
+  assert.deepEqual(workflowStates(projectPipeline(run,terminals)),['handoff','queued','queued']);
+  assert.deepEqual(workflowStates(projectPipeline({...run,autoAdvance:false},terminals)),['manual','queued','queued']);
+});
+
+test('pipeline distinguishes a failed launch, a paused handoff, an archive and a finished run', () => {
+  const error = 'Rig process failed to start';
+  const failed = projectPipeline({rounds:[pipelineRounds[0],[{...pipelineRounds[1][0],error}]],paused:true,issue:error});
+  assert.deepEqual(workflowStates(failed),['done','error','queued']);
+  assert.equal(failed.pipeline.nodes[1].activity[0].error,error);
+
+  const issue = 'Rig output is missing; cannot hand off to Review.';
+  const paused = projectPipeline({rounds:pipelineRounds.slice(0,3),autoAdvance:true,paused:true,issue});
+  assert.deepEqual(workflowStates(paused),['done','paused','queued']);
+  assert.equal(paused.pipeline.nodes[1].activity[0].stage,3);
+  assert.equal(paused.issue,issue);
+
+  const closed = projectPipeline({rounds:pipelineRounds.slice(0,2),closed:true});
+  assert.deepEqual(workflowStates(closed),['done','closed','skipped']);
+  assert.equal(closed.columns[2][0].edit,undefined);
+  const finished = projectPipeline({rounds:pipelineRounds,closed:true,finished:true});
+  assert.deepEqual(workflowStates(finished),['done','done','done']);
+});
+
+test('a pipeline preview retains workflow ranges and typed links but does not expose step edits', () => {
+  const draft = {...pipelineRun,id:'draft',rounds:[]};
+  const {preview} = snapshot(hosts,[],[],[],[],draft);
+  assert.equal(preview.pipeline.id,pipeline.id);
+  assert.deepEqual(preview.pipeline.nodes.map(({name,start,count,input,output,state})=>[name,start,count,input,output,state]),[
+    ['Model',0,1,'task','glb','planned'],['Rig',1,2,'glb','glb','planned'],['Review',3,1,'glb','text','planned'],
+  ]);
+  assert.deepEqual(preview.columns.map(group=>group.map(n=>[n.stage,n.edit])),[
+    [[1,undefined],[1,undefined]],[[2,undefined]],[[3,undefined]],[[4,undefined]],
+  ]);
+});

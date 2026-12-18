@@ -18,7 +18,7 @@ function fixture(t, isolateReports = false) {
   const install = isolateReports ? join(tmp, 'runtime') : runtime;
   if (isolateReports) {
     mkdirSync(install);
-    for (const script of ['batch.mjs','model-studio.mjs','report.mjs']) copyFileSync(join(runtime,script),join(install,script));
+    for (const script of ['batch.mjs','model-studio.mjs','report.mjs','rig.mjs','outputs.mjs']) copyFileSync(join(runtime,script),join(install,script));
   }
   const call = (action, spec, ...task) => {
     const result = spawnSync(process.execPath,[join(install,'batch.mjs'),action,JSON.stringify(spec),...task],
@@ -110,6 +110,45 @@ test('custom argv keeps literal tokens intact and publishes the validated path b
   const received = JSON.parse(readFileSync(output,'utf8'));
   assert.deepEqual({...received,prompt:undefined},{input,model:cli.model,literal:'literal; $(echo {input})',cwd,prompt:undefined});
   for (const value of [task,spec.role,spec.brief,input,output]) assert.ok(received.prompt.includes(value));
+});
+
+test('a titled output tree keeps sources, reports and rig iterations together without overwriting a namesake', t=>{
+  const {cwd,ok,fail,tmp}=fixture(t,true);
+  const title='Kılıçlı Şövalye', root=join(cwd,'octopus-output',title);
+  const output=JSON.parse(ok('reserve',{title}));
+  const cli={agent:'custom',name:'Node',bin:process.execPath,model:'',args:['-e',"console.log('Armour plan');",'--','{prompt}']};
+  ok('run',{job:'plan12345',cli,output:{...output,stage:'01 - Planner'}},'Plan armour');
+  assert.equal(readFileSync(join(root,'01 - Planner','report.txt'),'utf8'),'Armour plan');
+  const source={job:'stage1234',output:{...output,stage:'02 - Artist'},io:io({output:'code',filename:'model.mjs'})};
+  ok('prepare',source);
+  const file=join(root,'02 - Artist','model.mjs');
+  writeFileSync(file,'export default 123');
+  const next={job:'stage2345',source,io:io({input:'code'})};
+  assert.ok(JSON.parse(ok('prepare',next)).instructions.includes(file));
+  const attach=`octopus-output/${title}/02 - Artist/model.glb`;
+  assert.deepEqual(JSON.parse(ok('reserve',{title:'Pose',attach})),{folder:title,continuation:'Rig'});
+  assert.equal(JSON.parse(ok('reserve',{title:'Pose',attach})).continuation,'Rig - 2');
+  assert.equal(JSON.parse(ok('reserve',{title})).folder,title+' - 2');
+  assert.equal(readFileSync(file,'utf8'),'export default 123');
+  fail(/portable task title/,'reserve',{title:'../other'});
+  fail(/Invalid task output/,'prepare',{...source,output:{folder:title,stage:'../other'}});
+  junction(tmp,join(root,'Redirect'));
+  fail(/real artifact directory/,'verify',{...source,output:{folder:title,stage:'Redirect'}});
+});
+
+test('organizing an older run copies additional development files, preserves old inputs and does not follow links',t=>{
+  const {tmp,cwd,ok,fail}=fixture(t,true);
+  const job='legacy1234',stage='03 - Developer',title='Bronze Crane';
+  const old=join(cwd,'octopus-output',job);
+  mkdirSync(join(old,'src'),{recursive:true});
+  writeFileSync(join(old,'src','model.mjs'),'model source');
+  const spec={title,jobs:[{job,stage,files:true}]};
+  ok('organize',spec);
+  for (const path of [old,join(cwd,'octopus-output',title,stage)]) {
+    assert.equal(readFileSync(join(path,'src','model.mjs'),'utf8'),'model source');
+  }
+  junction(tmp,join(old,'outside'));
+  fail(/linked or special/,'organize',spec);
 });
 
 test('stdout cannot stand in for a missing requested file', t => {

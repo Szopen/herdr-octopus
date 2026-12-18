@@ -1,5 +1,5 @@
 import { agentTitle } from './agents.js';
-import { cliTitle, ioLabel } from './batch.js';
+import { cliTitle, ioLabel, runPaths, runTitle } from './batch.js';
 import { selection } from './models.js';
 import { presets, roleName } from './roster.js';
 import { stages } from './stages.js';
@@ -9,6 +9,7 @@ const machine = address => address.slice(0, address.lastIndexOf('/') + 1);
 const prefix = host => host.on ? host.on + '/' : '';
 const teamName = /^([a-z][a-z0-9]{0,10})-([a-f0-9]{20})$/;
 const jobName = /^oct-([a-z0-9]{8,32})$/;
+const activityOrder = ['blocked','offline','working','starting','closed'];
 const absolute = path => typeof path === 'string' && /^(?:\/|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(path) ? path : undefined;
 
 function liveNode(host, term, agent, pane) {
@@ -27,6 +28,24 @@ function liveNode(host, term, agent, pane) {
   };
 }
 
+// Rounds count stages, not agents. A workflow is complete once the next
+// workflow has started, or the runner has accepted the final handoff.
+function pipelineBoard(pipeline,{closed,finished,paused,autoAdvance,stage,columns,preview}) {
+  return {id:pipeline.id,nodes:pipeline.nodes.map(node => {
+    const {start,count} = node, current = start < stage && stage <= start+count;
+    const activity = current ? columns[stage-1] : undefined;
+    let state;
+    if (preview) state = 'planned';
+    else if (start >= stage) state = closed ? 'skipped' : 'queued';
+    else if (!current || finished) state = 'done';
+    else if (closed) state = 'closed';
+    else if (activity.some(a=>a.state==='error')) state = 'error';
+    else if (paused) state = 'paused';
+    else state = activityOrder.find(s=>activity.some(a=>a.state===s)) || (autoAdvance ? 'handoff' : 'manual');
+    return {...node,state,activity};
+  })};
+}
+
 function flowBoard(flow, hosts, jobs, offline, preview = false) {
   let index = 0;
   const columns = stages(flow.steps).map((group,i) => group.map((step,k) => {
@@ -42,14 +61,18 @@ function flowBoard(flow, hosts, jobs, offline, preview = false) {
     else if (i < flow.rounds.length-1) state = 'handedOff';
     else if (offline.has(host.on)) state = 'offline';
     else state = job.address ? 'closed' : 'starting';
+    const editable = !step.studio && (!flow.pipeline || state==='queued');
     // Herdr names a launched agent by its runtime (omp, Node.js), so the label and then the plan come first.
     return { ...live, id:(preview ? 'draft:' : 'flow:'+flow.id+':')+stepIndex,
-      edit:step.studio ? undefined : preview ? {stepIndex} : {flowId:flow.id,stepIndex}, preview, cli:Boolean(step.cli),
+      edit:editable ? (preview ? {stepIndex} : {flowId:flow.id,stepIndex}) : undefined, preview, cli:Boolean(step.cli),
       state, host:host.title, name:roleName(step) || step.role, agent:live?.launched || planned || live?.program,
       stage:i+1, task:flow.task, note:step.io ? `${ioLabel(step)}\n${step.note}` : step.note, error:job?.error, path:flow.paths?.[step.host] || live?.path };
   }));
   const {id,name,task,closed,autoAdvance=false,loop=false,cycle=1,paused=false,finished=false,issue} = flow;
-  return {id,name,task,closed,autoAdvance,loop,cycle,paused,finished,issue,stage:flow.rounds.length,columns,preview};
+  const board = {id,name,title:preview && !flow.title ? name : runTitle(flow),output:runPaths(flow),
+    task,closed,autoAdvance,loop,cycle,paused,finished,issue,stage:flow.rounds.length,columns,preview};
+  if (flow.pipeline) board.pipeline = pipelineBoard(flow.pipeline,board);
+  return board;
 }
 
 // All inputs are live Herdr snapshots. No polling, terminal screen scraping or prompt reads.

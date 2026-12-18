@@ -10,8 +10,9 @@ const MOD = 'octopus-overview', TITLE = 'Mission Control', DECK_FLOW = 'octopus.
 
 const W = 196, H = 82, GAP = 12, LINK = 54, HEAD = 24;
 const states = {working:'Working',blocked:'Needs input',idle:'Idle',done:'Done',error:'Failed',
-  starting:'Starting',closed:'Closed',handedOff:'Handed off',offline:'Offline',queued:'Queued',skipped:'Not started',planned:'Planned'};
-const color = (t,s) => s === 'error' || s === 'offline' ? t.blocked : s === 'handedOff' ? t.done :
+  starting:'Starting',closed:'Closed',handedOff:'Handed off',offline:'Offline',queued:'Queued',skipped:'Not started',planned:'Planned',
+  paused:'Paused',manual:'Manual advance',handoff:'Awaiting handoff'};
+const color = (t,s) => s === 'error' || s === 'offline' || s === 'paused' ? t.blocked : s === 'handedOff' ? t.done :
   s === 'working' || s === 'blocked' || s === 'done' ? t[s] : t.muted;
 const indicator = (t,state) => state === 'working'
   ? svg('mods/octopus-overview/spinner.svg').size(15).flex_none().text_color(t.working).spin(850)
@@ -74,8 +75,9 @@ export default class Overview extends View {
     } else if (!checking()) {
       this.controller = startController(cx);
     }
-    this.selected = p.flowId;
-    this.mode = this.draft ? 'preview' : p.flowId ? 'flows' : this.teamDraft ? 'teams' : 'live';
+    this.selected = {};
+    this.target = !this.draft && p.flowId;
+    this.mode = this.draft ? 'preview' : this.teamDraft ? 'teams' : 'live';
   }
   close() {
     this.controller?.stop();
@@ -94,14 +96,14 @@ export default class Overview extends View {
     }
     if (!this.origin) closeOverlay(this.overlay);
   }
-  workshop(inspect) {
-    openOverlay({mod:'octopus',width:1000,height:700,...(inspect ? {props:{inspect}} : {})});
+  workshop(props) {
+    openOverlay({mod:'octopus',width:1000,height:700,...(props ? {props} : {})});
   }
   edit(node,skills) {
     if (node.preview) {
       setShared('octopus.inspect',{origin:this.origin,...node.edit,skills});
       closeOverlay(this.overlay);
-    } else this.workshop({...node.edit,skills});
+    } else this.workshop({inspect:{...node.edit,skills}});
   }
   terminal(address,peek) {
     if (!terminals().some(t=>t.address===address && t.state==='live')) return;
@@ -172,23 +174,65 @@ export default class Overview extends View {
       .when(Boolean(info),el=>el.child(info))
       .child(body);
   }
-  flow(flow,t) {
-    const {id,columns,stage,closed,preview,autoAdvance,loop,cycle,paused,finished,issue} = flow;
-    const height = columns.length ? Math.max(...columns.map(g=>g.length))*(H+GAP)-GAP : 0;
-    const parts=[];
-    columns.forEach((group,i)=>{
-      const current = i===stage-1 && !closed && !finished;
+  stageCards(flow,t,start=0,count=flow.columns.length,id='flow-'+flow.id) {
+    const {columns,stage,closed,preview,paused,finished} = flow, end=start+count;
+    if (!count) return paragraph('Add steps in Workshop to preview this flow.',t.muted);
+    let largest=0;
+    for (let i=start;i<end;i++) largest=Math.max(largest,columns[i].length);
+    const height=largest*(H+GAP)-GAP, parts=[];
+    for (let i=start;i<end;i++) {
+      const group=columns[i], current=i===stage-1 && !closed && !finished;
       const state = preview ? 'Planned' : current ? (paused?'Paused':'Current') :
         i<stage-1 || (finished && i<stage) ? 'Complete' :
         i<stage ? 'Last started' : closed ? 'Not started' : 'Queued';
-      if (i) parts.push(div().pt(HEAD).flex_none().child(handoff(columns[i-1].length,group.length,height,i<stage?t.accent:t.dim)));
+      if (i>start) parts.push(div().pt(HEAD).flex_none().child(handoff(columns[i-1].length,group.length,height,i<stage?t.accent:t.dim)));
       parts.push(v_flex().w(W).flex_none()
         .child(text(`STAGE ${i+1}  ·  ${state}${group.length>1?'  ·  Parallel':''}`,current?(paused?t.blocked:t.accent):t.dim,11).h(HEAD).font_semibold())
         .child(v_flex().h(height).justify_center().gap(GAP).children(group.map(n=>this.card(n,t)))));
-    });
+    }
+    return h_flex().id(id).min_w(0).h(height+HEAD+9).overflow_x_scrollbar().children(parts);
+  }
+  workflowCard(flow,node,id,t) {
+    const {name,start,count,input,output,state} = node, selected=this.workflow===id;
+    const range=count===1 ? `Stage ${start+1}` : `Stages ${start+1}–${start+count}`;
+    const types=`${input} → ${output}`;
+    const activity=flow.closed || flow.finished ? node.activity?.filter(n=>n.address) : node.activity;
+    const summary=activity?.map(n=>`${n.agent || n.name} · ${states[n.state] || n.state}`).join(' / ');
+    const details=activity?.map(n=>`${n.name} · ${n.agent || 'Agent'} · ${states[n.state] || n.state}${n.turn>0?' · Turn '+n.turn:''}`);
+    const info=[name,`${range} · ${types}`,states[state],...(details || []),selected?'Click to hide agents':'Click to inspect agents'].join('\n');
+    const attention=state==='working'||state==='blocked'||state==='error'||state==='offline'||state==='paused';
+    return v_flex().id(id).w(W).h(H).flex_none().justify_between().p(10).rounded(9).bg(selected?t.selected:t.surface)
+      .border_1().border_color(selected?t.accent:attention?color(t,state):t.border).tooltip(info)
+      .when(state==='queued'||state==='planned'||state==='skipped',el=>el.border_dashed())
+      .cursor_pointer().hover(s=>s.bg(t.hover).border_color(t.accent))
+      .on_click((_e,cx)=>{this.workflow=selected?null:id;this.inspected=null;cx.notify();})
+      .child(row().child(slot(text(name,t.foreground,13).font_semibold()))
+        .child(text(selected?'●':'›',selected?t.accent:t.dim,14)))
+      .child(text(summary || range,t.muted,11.5))
+      .child(row().child(slot(status(t,state))).child(text(types,t.dim,11)));
+  }
+  pipelineCards(flow,t) {
+    const {nodes}=flow.pipeline, parts=[];
+    let selected;
+    for (const node of nodes) {
+      const id=`workflow-${flow.id}-${node.start}`;
+      if (this.workflow===id) selected=node;
+      if (parts.length) parts.push(handoff(1,1,H,node.start<flow.stage?t.accent:t.dim));
+      parts.push(this.workflowCard(flow,node,id,t));
+    }
+    if (!parts.length) return paragraph('Connect workflows in Workshop to preview this pipeline.',t.muted);
+    return v_flex().gap(9)
+      .child(h_flex().id('pipeline-'+flow.id).min_w(0).h(H+9).overflow_x_scrollbar().children(parts))
+      .when(Boolean(selected),el=>el
+        .child(label('WORKFLOW  /  '+selected.name))
+        .child(this.stageCards(flow,t,selected.start,selected.count,`workflow-stages-${flow.id}-${selected.start}`)));
+  }
+  flow(flow,t) {
+    const {id,columns,stage,closed,preview,autoAdvance,loop,cycle,paused,finished,issue,pipeline} = flow;
     const info = v_flex().gap(6)
       .child(row().flex_wrap()
         .when(preview,el=>el.child(pill(t,'Preview · No agents started')))
+        .when(Boolean(pipeline),el=>el.child(pill(t,`${pipeline.nodes.length} workflows`)))
         .when(!preview,el=>el
           .child(pill(t,stage ? `Stage ${stage} of ${columns.length}` : `${columns.length} stages · Not started`,t.accent))
           .child(pill(t,autoAdvance?'Auto advance':'Manual review',autoAdvance?t.accent:t.muted))
@@ -197,15 +241,17 @@ export default class Overview extends View {
           .when(Boolean(closed),bar=>bar.child(pill(t,'Archived')))
           .when(Boolean(finished),bar=>bar.child(pill(t,'Finished',t.done)))
           .when(!closed && !finished,bar=>bar.child(pill(t,paused?'Paused':'Active',paused?t.blocked:t.working)))))
+      .when(flow.title!==flow.name,el=>el.child(text(flow.name,t.muted,11.5)))
+      .when(Boolean(flow.output),el=>el.child(text(flow.output,t.accent,11.5).tooltip(flow.output)))
       .when(Boolean(flow.task),el=>el.child(text(flow.task,t.muted).tooltip(flow.task)))
       .when(Boolean(issue),el=>el.child(paragraph(issue,t.blocked)))
       .when(!closed && !finished && autoAdvance,el=>el.child(text('Keep the Mission Control tab open for Auto.',t.muted,11.5)));
     const actions = preview ? null : row().flex_none()
       .when(autoAdvance && !closed && !paused && !finished,el=>el.child(button('pause-'+id,'Pause',()=>pauseRun(id),false,'Pause automatic advancement without stopping terminals')))
-      .child(button('manage-'+id,'Manage run',()=>this.workshop({flowId:id})));
-    const body = height ? h_flex().id('flow-'+id).min_w(0).h(height+HEAD+9).overflow_x_scrollbar().children(parts) :
-      paragraph('Add steps in Workshop to preview this flow.',t.muted);
-    return this.board(preview?'FLOW DRAFT':'STAGED FLOW',flow.name,info,body,t,actions);
+      .when(Boolean(pipeline?.id),el=>el.child(button('open-pipeline-'+id,'Open saved pipeline',()=>this.workshop({pipeline:true,pipelineId:pipeline.id}))))
+      .child(button('manage-'+id,'Manage run',()=>this.workshop({inspect:{flowId:id}})));
+    const category = pipeline ? (preview?'PIPELINE DRAFT':'PIPELINE RUN') : (preview?'FLOW DRAFT':'STAGED FLOW');
+    return this.board(category,flow.title,info,pipeline?this.pipelineCards(flow,t):this.stageCards(flow,t),t,actions);
   }
   team(team,t) {
     const nodes=team.manager?[team.manager,...team.members]:team.members;
@@ -233,24 +279,33 @@ export default class Overview extends View {
     return this.board(team.preview?'TEAM PREVIEW':'PROJECT TEAM',team.name,text(info,t.muted,11.5),body,t);
   }
   render() {
-    const target = !this.overlay && shared(DECK_FLOW);
-    if (target) {
-      this.mode = 'flows'; this.selected = target; this.inspected = null;
-      setShared(DECK_FLOW,null);
-    }
     this.inspectedNode = null;
     const t=theme(), {counts,teams,flows,independent,preview}=snapshot(hosts,shared('octopus.history') || [],
       terminals(),agents(),machines(),this.draft,panes());
-    const selected=flows.find(f=>f.id===this.selected) || flows[0];
-    const items=[];
+    const target=!this.overlay && shared(DECK_FLOW), flowId=target || this.target;
+    if (flowId) {
+      this.mode=flows.find(f=>f.id===flowId)?.pipeline?'pipelines':'flows';
+      this.selected[this.mode]=flowId;this.inspected=null;this.workflow=null;this.target=null;
+      if (target) setShared(DECK_FLOW,null);
+    }
+    const pipelines=flows.reduce((n,f)=>n+(f.pipeline?1:0),0), items=[];
+    let selected;
     if (this.mode==='preview' && preview) items.push(this.flow(preview,t));
-    if (this.mode==='flows' && selected) {
-      items.push(row().h(38).flex_none().id('runs').overflow_x_scrollbar().children(flows.map(f=>
-        button('run-'+f.id,(f.closed?'Archived · ':'')+f.name+' / '+f.id.slice(-5),()=>{this.selected=f.id;this.inspected=null;},selected===f,f.task))));
-      items.push(this.flow(selected,t));
+    if (this.mode==='flows' || this.mode==='pipelines') {
+      const mode=this.mode, runs=flows.filter(f=>Boolean(f.pipeline)===(mode==='pipelines'));
+      selected=runs.find(f=>f.id===this.selected[mode]) || runs[0];
+      if (selected) {
+        items.push(row().h(38).flex_none().id('runs').overflow_x_scrollbar().children(runs.map(f=>
+          button('run-'+f.id,(f.closed?'Archived · ':'')+f.title+(f.loop?' · Cycle '+f.cycle:''),()=>{
+            this.selected[mode]=f.id;this.inspected=null;this.workflow=null;
+          },selected===f,f.task))));
+        items.push(this.flow(selected,t));
+      }
     }
     if (this.mode==='live') {
       for (const f of flows) if (!f.closed || f.columns.some(g=>g.some(n=>n.address))) items.push(this.flow(f,t));
+    }
+    if (this.mode==='live' || this.mode==='teams') {
       if (independent.length) items.push(this.board('AGENTS','Independent',text(`${independent.length} live`,t.muted,11.5),
         h_flex().flex_wrap().gap(GAP).children(independent.map(n=>this.card(n,t))),t));
     }
@@ -263,7 +318,12 @@ export default class Overview extends View {
     }
     if (this.mode==='live' || this.mode==='teams') for (const group of teams) items.push(this.team(group,t));
     const empty=this.mode==='flows'?'Start a flow in Workshop to see its stages and handoffs.':
+      this.mode==='pipelines'?'Compose a pipeline in Workshop to connect workflows and see their handoffs here.':
       this.mode==='teams'?'Open a project team in Workshop to see its roster.':'No active agents or flows on configured machines.';
+    const arrows=this.mode==='pipelines' || (this.mode==='preview' && preview?.pipeline)
+      ? 'Pipeline arrows show workflow handoffs. Select a workflow to inspect its agents.'
+      : this.mode==='live' && pipelines ? 'Arrows show workflow handoffs in pipelines, stage handoffs in flows, and manager rosters in teams.'
+      : 'Flow arrows show stage handoffs. Team arrows show the manager’s roster, not messages.';
     const boards=v_flex().id('boards-'+this.mode).flex_1().min_h(0).min_w(0).overflow_y_scrollbar().gap(12)
       .when(!items.length,el=>el.child(div().p(18).child(paragraph(empty,t.muted)))).children(items);
     const content=(this.compact?v_flex():h_flex()).gap(12).flex_1().min_h(0).min_w(0)
@@ -276,19 +336,20 @@ export default class Overview extends View {
       .child(row().flex_wrap().flex_none()
         .child(slot(v_flex().gap(3).child(label('OCTOPUS')).child(text(TITLE,t.foreground,20).font_semibold())))
         .child(button('workshop','Workshop',()=>this.workshop()))
+        .when(this.mode==='pipelines',el=>el.child(button('compose-pipeline','Compose pipeline',()=>this.workshop({pipeline:true}),false,'Connect workflows in Workshop')))
         .when(Boolean(this.overlay),el=>el
           .child(button('mission-control-tab',this.origin?'Pin tab':'Open as tab',
-            ()=>this.openDeck(this.mode==='flows' ? selected?.id : null),false,this.origin ?
+            ()=>this.openDeck(selected?.id),false,this.origin ?
               'Add a Mission Control tab without closing the window below' : 'Keep Mission Control in a native Herdr tab'))
           .child(button('close',this.origin?'Back':'Close',()=>closeOverlay(this.overlay)))))
       .child(row().flex_wrap().flex_none().children(Object.entries(counts).map(([s,n])=>
         pill(t,`${n} ${states[s]}`,n?color(t,s):t.dim))))
-      .child(row().flex_wrap().flex_none().children([['live','Live overview'],['flows','Flows · '+flows.length],
-        ['teams',this.teamDraft?'Team preview · '+teams.length:'Teams · '+teams.length],
-        ...(preview?[['preview','Flow preview']]:[])].map(([key,title])=>button('view-'+key,title,()=>{
-          this.mode=key;this.inspected=null;
+      .child(row().flex_wrap().flex_none().children([['live','Live overview'],['teams',this.teamDraft?'Agents · Team preview':'Agents'],
+        ['flows','Flows · '+(flows.length-pipelines)],['pipelines','Pipelines · '+pipelines],
+        ...(preview?[['preview',preview.pipeline?'Pipeline preview':'Flow preview']]:[])].map(([key,title])=>button('view-'+key,title,()=>{
+          this.mode=key;this.inspected=null;this.workflow=null;
         },this.mode===key))))
       .child(content)
-      .child(text('Flow arrows show stage handoffs. Team arrows show the manager’s roster, not messages.',t.muted,11.5));
+      .child(text(arrows,t.muted,11.5));
   }
 }

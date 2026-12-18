@@ -29,6 +29,7 @@ export class StepEditor {
     this.bin=input(cli?.bin || '','Executable or absolute path');
     this.args=input(JSON.stringify(cli?.args || ['{prompt}']));
     this.inputKind=io?.input || 'previous'; this.outputKind=io?.output || 'text'; this.three=io?.three === true;
+    this.rig=io?.rig===true;
     this.path=input(pathInput(this.inputKind) ? io.value : '','Project-relative path (optional)');
     this.literal=TextareaState.new({rows:2,placeholder:'Literal text to send with the task'});
     if (this.inputKind==='text') this.literal.set_value(io.value);
@@ -66,9 +67,10 @@ export class StepEditor {
     }
     let io;
     if (inputKind!=='previous' || outputKind!=='text') {
-      const three=this.supportsThree() && this.three;
+      const three=this.supportsThree() && this.three, rig=this.supportsThree() && inputKind==='glb' && this.rig;
       io={input:inputKind,value:inputKind==='text' ? this.literal.value() : pathInput(inputKind) ? this.path.value().trim() : '',
-        output:outputKind,filename:three ? 'model.glb' : outputKind==='text' ? '' : this.filename.value().trim(),three};
+        output:outputKind,filename:rig ? 'rigged.glb' : three ? 'model.glb' : outputKind==='text' ? '' : this.filename.value().trim(),three};
+      if (rig) io.rig=true;
     }
     return {cli,io,note:this.note.value()};
   }
@@ -133,14 +135,18 @@ export class StepEditor {
   }
   outputPanel(t) {
     const file=this.outputKind!=='text', three=this.supportsThree() && this.three;
+    const rig=this.supportsThree() && this.inputKind==='glb' && this.rig;
     const optional=this.agent==='agy' && this.outputKind==='image';
     return section('OUTPUT')
       .child(choices('output',outputs,this.outputKind,id=>this.selectOutput(id)))
-      .when(this.supportsThree(),el=>el.child(checkbox('step-three',three,'Export with Three.js',value=>{this.three=value; this.error='';},
-        'Use the Octopus Three.js exporter to produce model.glb.')))
-      .when(file,el=>el.child(three ? text('model.glb · fixed for Three.js export',t.muted,11.5) : field(this.filename))
-        .child(hint(optional ? 'Optional filename. AGY can name the image reference.<ext>. Outputs go in octopus-output/<job ID>/.' :
-          'Outputs go in octopus-output/<job ID>/.',t.muted)));
+      .when(this.supportsThree(),el=>el.child(row()
+        .child(checkbox('step-three',three,'Export with Three.js',value=>{this.three=value; this.rig=false; this.error='';},
+          'Use the Octopus Three.js exporter to produce model.glb.'))
+        .when(this.inputKind==='glb',bar=>bar.child(checkbox('step-rig',rig,'Build skeleton & skin',value=>{this.rig=value; this.three=false; this.error='';},
+          'Codex designs the joint plan. Octopus builds the rig without executing generated scripts.')))))
+      .when(file,el=>el.child(rig ? text('rigged.glb · skeleton, bind poses and skin weights',t.muted,11.5) : three ? text('model.glb · fixed for Three.js export',t.muted,11.5) : field(this.filename))
+        .child(hint(optional ? 'Optional filename. AGY can name the image reference.<ext>. Outputs stay in the task folder.' :
+          'Outputs go in octopus-output/<task title>/<step>/.',t.muted)));
   }
   render() {
     const t=theme(), managed=this.agent==='managed';

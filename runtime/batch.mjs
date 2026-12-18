@@ -5,10 +5,11 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { fileHeader, imageKind, inspectGlb, referenceFile } from './model-studio.mjs';
 import { save } from './report.mjs';
+import { buildRig, checkRigInput, inspectRig, rigInstructions } from './rig.mjs';
+import { directory, jobDirectory, organize, reserve } from './outputs.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const runtime = dirname(script), reports = join(runtime, 'reports');
-const outputRoot = 'octopus-output';
 const artifactKinds = ['image', 'code', 'glb', 'file'];
 const inputKinds = ['previous', 'task', 'text', ...artifactKinds];
 const outputKinds = ['text', ...artifactKinds];
@@ -42,24 +43,10 @@ function validate(spec) {
   if (io.three && (cli?.agent !== 'codex' || io.output !== 'glb' || io.filename !== 'model.glb')) {
     throw new Error('Three.js export requires Codex with GLB output named model.glb.');
   }
-  return io;
-}
-
-function directory(root, part) {
-  const dir = join(root, part);
-  if (!lstatSync(dir, {throwIfNoEntry:false})?.isDirectory()) throw new Error(`Expected a real artifact directory: ${dir}`);
-  return dir;
-}
-
-function jobDirectory(root, job, create = false) {
-  if (!validJob(job)) throw new Error('Invalid batch job ID.');
-  if (create) {
-    try { mkdirSync(join(root, outputRoot), {mode:0o700}); }
-    catch (err) { if (err.code !== 'EEXIST') throw err; }
+  if (io.rig && (cli?.agent !== 'codex' || io.three || io.input !== 'glb' || io.output !== 'glb' || io.filename !== 'rigged.glb')) {
+    throw new Error('Rigging requires Codex, a GLB input and rigged.glb output.');
   }
-  const base = directory(root, outputRoot);
-  if (create) mkdirSync(join(base, job), {mode:0o700});
-  return directory(base, job);
+  return io;
 }
 
 function artifact(path, kind, output = false, three = false) {
@@ -82,9 +69,9 @@ function artifact(path, kind, output = false, three = false) {
   return path;
 }
 
-function outputPath(root, job, io) {
+function outputPath(root, job, io, output) {
   if (io.output === 'text') return '';
-  const dir = jobDirectory(root, job);
+  const dir = jobDirectory(root, job, false, output);
   let name = io.filename;
   if (io.output === 'image' && name === '') {
     const refs = readdirSync(dir).filter(file => /^reference\.(png|jpg|webp)$/.test(file));
@@ -94,6 +81,7 @@ function outputPath(root, job, io) {
   if (typeof name !== 'string' || !portableName(name)) throw new Error('Invalid source artifact filename.');
   const path = artifact(join(dir, name), io.output, true, io.three);
   if (io.three) artifact(join(dir, 'model.mjs'), 'code', true);
+  if (io.rig) inspectRig(path);
   return path;
 }
 
@@ -111,12 +99,13 @@ function inputPath(root, {source, job, cli}, io, deferred) {
     if (!source || source.job === job || source.io?.output !== io.input) {
       throw new Error(`No matching ${io.input} output from the preceding job in this project.`);
     }
-    path = outputPath(root, source.job, source.io);
+    path = outputPath(root, source.job, source.io, source.output);
   }
   // Codex parses comma-separated --image values; never turn one approved path into several.
   if (cli?.agent === 'codex' && io.input === 'image' && path.includes(',')) {
     throw new Error('Codex image input paths cannot contain commas.');
   }
+  if (io.rig) checkRigInput(path);
   return path;
 }
 
@@ -199,9 +188,11 @@ function prepare(root, spec, io) {
     if (io.input === 'image' && spec.cli?.agent === 'agy') lines.push('Open the input image with your built-in view_file tool and use it as the visual reference.');
   }
   if (io.three) threePrerequisite(root);
-  const dir = io.output === 'text' ? '' : jobDirectory(root, spec.job, true);
-  const output = dir && io.filename ? join(dir, io.filename) : '';
-  if (agyImage) {
+  const dir = io.output === 'text' && !spec.output ? '' : jobDirectory(root, spec.job, true, spec.output);
+  const output = io.output !== 'text' && io.filename ? join(dir, io.filename) : '';
+  if (io.rig) {
+    lines.push(rigInstructions(input));
+  } else if (agyImage) {
     lines.push('Use the built-in image-generator (Nano Banana) to generate one actual image. No code, project edits or placeholders. Keep the image in conversation artifacts and return its full path ending in the image filename. Add a concise description of the image and preserve relevant requirements from the preceding handoff for the next stage.');
   } else if (output) {
     lines.push(`Write the requested ${io.output} artifact to this exact output path:\n${output}\nKeep all new files in the job output directory. Do not change the input or project files.`);
@@ -241,29 +232,40 @@ async function run(root, spec, io, task) {
   let reply;
   if (cli.agent === 'codex') {
     const args = ['exec', '--skip-git-repo-check', '--ignore-user-config', '--ephemeral', '--model', cli.model.trim(),
-      '--sandbox', dir ? 'workspace-write' : 'read-only'];
-    if (io.three) args.push('-c', 'project_root_markers=[]', '-c', 'approval_policy="never"',
+      '--sandbox', output ? 'workspace-write' : 'read-only'];
+    const isolated = io.three || io.rig || Boolean(spec.output && output);
+    if (isolated) args.push('-c', 'project_root_markers=[]', '-c', 'approval_policy="never"',
       '-c', 'sandbox_workspace_write.writable_roots=[]', '-c', 'sandbox_workspace_write.network_access=false',
       '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true');
     if (io.input === 'image') args.push('--image', input);
-    reply = await invoke(io.three ? dir : root, bin, [...args, '--', '-'], prompt);
+    reply = await invoke(isolated ? dir : root, bin, [...args, '--', '-'], prompt);
+    if (io.rig) {
+      const work = jobDirectory(root, spec.job, false, spec.output);
+      const plan = artifact(join(work, 'rig.json'), 'code', true);
+      const summary = buildRig(input, plan, output);
+      reply = `${summary}\nRig plan: ${plan}\n${reply}`;
+    }
   } else if (cli.agent === 'agy') {
     const args = ['--disable-slash-commands','--sandbox'];
     if (cli.model.trim()) args.push('--model', cli.model.trim());
-    if (dir && !agyImage) args.push('--mode', 'accept-edits');
+    if (output && !agyImage) args.push('--mode', 'accept-edits');
     const started = Date.now();
-    reply = await invoke(root, bin, [...args, '--print', prompt], '', agyImage);
+    reply = await invoke(spec.output && dir ? dir : root, bin, [...args, '--print', prompt], '', agyImage);
     if (agyImage) {
       const {file,ext} = referenceFile(reply, join(homedir(), '.gemini', 'antigravity-cli', 'brain'), started);
-      directory(directory(root, outputRoot), spec.job);
+      jobDirectory(root, spec.job, false, spec.output);
       copyFileSync(file, output || join(dir, `reference.${ext}`), constants.COPYFILE_EXCL);
     }
   } else {
     const tokens = {'{prompt}':prompt, '{input}':input, '{output}':output, '{model}':cli.model};
-    reply = await invoke(root, bin, cli.args.map(arg => Object.hasOwn(tokens, arg) ? tokens[arg] : arg));
+    reply = await invoke(spec.output && dir ? dir : root, bin, cli.args.map(arg => Object.hasOwn(tokens, arg) ? tokens[arg] : arg));
   }
-  const path = outputPath(root, spec.job, io);
+  const path = outputPath(root, spec.job, io, spec.output);
   if (!path && !reply) throw new Error('The CLI returned no text.');
+  if (!path && spec.output) {
+    const work=jobDirectory(root,spec.job,false,spec.output);
+    writeFileSync(join(work,'report.txt'),reply,{flag:'wx',mode:0o600});
+  }
   return [path && `Artifact: ${path}`, io.three && `Three.js: ${join(dir,'model.mjs')}`, reply].filter(Boolean).join('\n');
 }
 
@@ -273,7 +275,9 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
   try {
     spec = JSON.parse(raw);
     const root = realpathSync(process.cwd());
-    if (action === 'models') {
+    if (action === 'reserve') console.log(JSON.stringify(reserve(root,spec.title,spec.attach)));
+    else if (action === 'organize') console.log(JSON.stringify(organize(root,reports,spec)));
+    else if (action === 'models') {
       console.log(JSON.stringify([...new Set(modelCatalog(root, spec?.cli?.agent).map(model => model.slug))]));
     } else {
       const io = validate(spec);
@@ -281,12 +285,12 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
       else if (action === 'prepare') console.log(JSON.stringify({instructions:prepare(root, spec, io).instructions}));
       else if (action === 'verify') {
         if (!validJob(spec.job)) throw new Error('Invalid batch job ID.');
-        console.log(JSON.stringify({path:outputPath(root, spec.job, io)}));
+        console.log(JSON.stringify({path:outputPath(root, spec.job, io, spec.output)}));
       } else if (action === 'run') {
         const text = await run(root, spec, io, task);
         if (!save(reports, spec.job, text)) throw new Error('Cannot publish the batch handoff.');
         console.log(text);
-      } else throw new Error('Expected check, prepare, run, verify or models.');
+      } else throw new Error('Unknown batch action.');
     }
   } catch (err) {
     const error = err.message.split(/\r?\n/)[0].slice(0,300);

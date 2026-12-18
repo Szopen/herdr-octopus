@@ -4,7 +4,7 @@ import { agentCommand, baseProfile } from './profiles.js';
 import { stages } from './stages.js';
 import { agentTitle } from './agents.js';
 import { roleName } from './roster.js';
-import { batchCall, batchCommand, cliTitle, needsRuntime, sourceIndex } from './batch.js';
+import { batchCall, batchCommand, cliTitle, fileOutput, needsRuntime, runTitle, sourceIndex, taskTitle } from './batch.js';
 
 export const uid = () => Date.now().toString(16) + Math.floor(Math.random() * 0x10000000).toString(16).padStart(7, '0');
 export const history = () => shared('octopus.history') || [];
@@ -36,6 +36,47 @@ const unchanged = flow => {
   return latest && latest.revision === flow.revision && !latest.closed;
 };
 
+const hasOutput=s=>s.studio || s.cli || fileOutput(s);
+function stageName(step,index,cycle) {
+  const prefix=cycle>1 ? `Cycle ${cycle} - ` : '';
+  return prefix+(step.studio ? 'Studio' : `${String(index+1).padStart(2,'0')} - ${taskTitle(roleName(step),'Agent',true)}`);
+}
+
+async function taskFolders(flow,existing=false) {
+  const title=runTitle(flow), outputs={};
+  const targets=[...new Set(flow.steps.filter(hasOutput).map(s=>s.host))];
+  await Promise.all(targets.map(async host=>{
+    const h=hosts[host], first=flow.steps[0];
+    const jobs=existing ? flow.rounds.flat().flatMap((j,i)=>{
+      if (j.step.host!==host || !hasOutput(j.step) || (j.step.studio && i)) return [];
+      return [{job:j.id,stage:stageName(j.step,i,flow.cycle),files:fileOutput(j.step),studio:Boolean(j.step.studio)}];
+    }) : undefined;
+    const attach=!existing && first.host===host && first.io?.rig ? first.io.value : undefined;
+    outputs[host]=await batchCall(h,flow.paths[host],exec,existing?'organize':'reserve',{title,attach,jobs});
+  }));
+  const primary=outputs[targets[0]];
+  return {...flow,title:primary && !primary.continuation ? primary.folder : title,outputs};
+}
+
+export async function organizeRun(flow) {
+  if (!flow.finished || flow.outputs || !unchangedArchive(flow)) throw new Error('Reopen a completed run with legacy outputs.');
+  const result=await taskFolders(flow,true);
+  if (!unchangedArchive(flow)) throw new Error('The run changed during organization. Original files were kept.');
+  let i=0;
+  const rounds=flow.rounds.map(group=>group.map(job=>{
+    const stage=stageName(job.step,i++,flow.cycle);
+    if (!hasOutput(job.step)) return job;
+    const output={...result.outputs[job.step.host],stage};
+    const oldPath=job.step.studio ? flow.rounds[0][0].id : 'octopus-output/'+job.id;
+    return {...job,output,oldPath};
+  }));
+  return saveRun({...result,rounds});
+}
+const unchangedArchive=flow=>{
+  const current=runById(flow.id);
+  return current && current.revision===flow.revision;
+};
+
 export async function launchStage(flow, handoff, auto = false, stopped = () => false) {
   const groups = stages(flow.steps), first = !flow.rounds.length;
   const wrap = flow.rounds.length === groups.length;
@@ -45,19 +86,23 @@ export async function launchStage(flow, handoff, auto = false, stopped = () => f
   const previous=first || wrap ? [] : flow.rounds.at(-1);
   const previousSteps=previous.map(j=>j.step);
   if (first || !flow.steps[0].studio) await preflight(first ? flow.steps : group, flow.paths, exec, flow.defaults,false,previousSteps);
-  const launches = await Promise.all(jobs.map(async job => {
+  if (first) flow=await taskFolders(flow);
+  const cycle=wrap ? (flow.cycle || 1)+1 : flow.cycle || 1;
+  const offset=wrap ? 0 : flow.rounds.reduce((n,round)=>n+round.length,0);
+  const launches = await Promise.all(jobs.map(async (job,i) => {
     const s = job.step, h = hosts[s.host];
+    if (hasOutput(s) && flow.outputs?.[s.host]) job.output={...flow.outputs[s.host],stage:stageName(s,offset+i,cycle)};
     if (s.studio) {
       const runId=first || wrap ? job.id : flow.rounds[0][0].id;
-      const command={agent:s.studio,session:job.id,argv:studioCommand(h,s.role,runId,job.id),promptArgs:[]};
+      const command={agent:s.studio,session:job.id,argv:studioCommand(h,s.role,runId,job.id,...(job.output?[JSON.stringify(job.output)]:[])),promptArgs:[]};
       return {argv:launchArgs(job,flow,handoff,command,auto),agent:s.studio};
     }
     const cwd=folder(s,flow.paths);
     let instructions;
     if (needsRuntime(s)) {
       const from=previous[sourceIndex(s,previousSteps)];
-      const spec={job:job.id,cli:s.cli,io:s.io,role:roleName(s),brief:s.type?.brief,
-        source:from && {job:from.id,io:from.step.io}};
+      const spec={job:job.id,cli:s.cli,io:s.io,role:roleName(s),brief:s.type?.brief,output:job.output,
+        source:from && {job:from.id,io:from.step.io,output:from.output}};
       if (s.cli) {
         const command={agent:cliTitle(s.cli),session:job.id,argv:batchCommand(h,'run',spec),promptArgs:[]};
         return {argv:launchArgs(job,flow,handoff,command,auto),agent:command.agent};
@@ -74,7 +119,7 @@ export async function launchStage(flow, handoff, auto = false, stopped = () => f
   }));
   // Claim before dispatch. A second tab, Pause, profile edit or Archive invalidates the old snapshot.
   if (stopped() || (!first && !unchanged(flow))) return null;
-  const next = saveRun({...flow, cycle:wrap ? (flow.cycle || 1)+1 : flow.cycle || 1,
+  const next = saveRun({...flow, cycle,
     rounds:wrap ? [jobs] : [...flow.rounds,jobs], started:Date.now(), issue:''}, wrap ? flow : null);
   await Promise.all(jobs.map(async (job,i) => {
     try {

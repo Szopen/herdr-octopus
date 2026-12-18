@@ -529,7 +529,7 @@ test('a Claude Code host renders Claude Code commands and installs their MCP and
 });
 
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs', 'roles.mjs',
-  'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs', 'model-studio.mjs', 'studio-export.mjs', 'batch.mjs'];
+  'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs', 'outputs.mjs', 'model-studio.mjs', 'studio-export.mjs', 'rig.mjs', 'batch.mjs'];
 const repoText = name => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 test('the plan installs every runtime file and gives each mod its generated modules', () => {

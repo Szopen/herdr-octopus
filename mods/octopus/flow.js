@@ -4,7 +4,7 @@ import { baseProfile, canEdit, parallelMcpOff, validateProfile } from './profile
 import { bare, listModels, requireModel, selection } from './models.js';
 import { roleName, validRole } from './roster.js';
 import { stages } from './stages.js';
-import { batchCall, checkStep, fileInput, fileOutput, needsRuntime, sourceIndex } from './batch.js';
+import { batchCall, checkStep, fileInput, fileOutput, needsRuntime, outputPath, sourceIndex } from './batch.js';
 
 export { hosts };
 export function route(steps, host) {
@@ -30,6 +30,14 @@ export function modelRecipe(host) {
     {...step(host,'plan',production[0][2]),cli:codex()},
     {...step(host,'designer','Use AGY’s built-in image generator (Nano Banana). '+production[1][2]),cli:{agent:'agy',model:''},io:io('previous','image')},
     {...step(host,'developer',production[2][2]),cli:codex(),io:io('image','glb','model.glb',true)},
+  ]};
+}
+export function rigRecipe(host,value='model.glb') {
+  const type={id:'r81b921c2a7',title:'Rigger',access:'write',
+    brief:'Design an articulated skeleton and bind the existing model in its original rest pose. Preserve all geometry and materials.'};
+  return {name:'Model to Rig',host,autoAdvance:true,paths:{[host]:hosts[host].root+'/model-studio'},steps:[
+    {...step(host,type.id,'Inspect the supplied model. Place pivots at real joints, keep armor and accessories attached to the correct parts, and use smooth weighting for connected limbs. Do not remodel the asset.'),
+      type,cli:{agent:'codex',model:'gpt-6.3-astra'},io:{input:'glb',value,output:'glb',filename:'rigged.glb',three:false,rig:true}},
   ]};
 }
 export function studioCommand(h,...args) {
@@ -184,10 +192,11 @@ export async function collect(jobs, readTextFile, finalOnly = false, exec) {
     const interim = report.provisional === true ? ' (interim: background work was still running)' : '';
     let artifact='';
     if (!interim && !job.step.cli && fileOutput(job.step)) {
-      const result=await batchCall(h,job.cwd,exec,'verify',{job:job.id,io:job.step.io});
+      const result=await batchCall(h,job.cwd,exec,'verify',{job:job.id,io:job.step.io,output:job.output});
       artifact=`Artifact: ${result.path}\n`;
     }
-    return `${label}${interim}\n${artifact}${report.text}`;
+    const text=job.oldPath ? report.text.replaceAll(job.oldPath,outputPath(job.output)) : report.text;
+    return `${label}${interim}\n${artifact}${text}`;
   }));
   return reports.includes(null) ? null : reports.join('\n\n');
 }

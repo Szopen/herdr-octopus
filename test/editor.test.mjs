@@ -41,7 +41,10 @@ export const checking = () => false;
 export const theme = () => new Proxy({}, { get: (_, key) => String(key) });
 export const shared = key => world.shared.get(key);
 export const setShared = (key, value) => { world.shared.set(key, structuredClone(value)); };
-export const exec = (...args) => world.exec(...args);
+export const exec = (bin,args,...rest) => {
+  if (args.at(-2)==='reserve') return {code:0,stdout:JSON.stringify({folder:JSON.parse(args.at(-1)).title})};
+  return world.exec(bin,args,...rest);
+};
 export const knownAgents = async () => world.known;
 export const focused = () => null, spaces = () => world.spaces, terminals = () => world.terminals, machines = () => world.machines;
 export const agents = () => world.agents, panes = () => world.panes || [], props = () => world.props || ({ overlay: 'overlay' });
@@ -712,6 +715,165 @@ test('Pause invalidates pending Auto reads; bad job reports pause without dispat
   await click(editor,'archive');await click(editor,'archive');
   await advance();
   assert.equal(launches.length,2);
+});
+
+test('tabs separate libraries and keep incomplete graphs, team goals and unsaved flow edits independent',async t=>{
+  const {editor}=flowFixture(t);
+  editor.task.set_value('Create a bronze dragon. Do not use textures.');
+  editor.lines[0].note.set_value('Check the horns');
+  assert.ok(render(editor).texts.includes('Bronze Dragon'));
+  assert.ok(!screen.handlers.has('role-library'));
+  assert.ok(!screen.handlers.has('pipeline-empty'));
+  await click(editor,'pipelines');
+  await click(editor,'pipeline-empty');
+  await click(editor,'pipeline-recipe0');
+  editor.name.set_value('A draft chain');
+  editor.runName.set_value('Özel Şema / 3D');
+  assert.ok(render(editor).texts.includes('Özel Şema 3D'));
+  assert.ok(!screen.handlers.has('rmodel'));
+  await click(editor,'team-mode');
+  editor.goal.set_value('Review the concept');
+  assert.ok(render(editor).handlers.has('role-library'));
+  assert.ok(!screen.handlers.has('new'));
+  assert.ok(!screen.handlers.has('pipeline-empty'));
+  await click(editor,'flow-mode');
+  assert.equal(editor.lines[0].note.value(),'Check the horns');
+  assert.equal(editor.task.value(),'Create a bronze dragon. Do not use textures.');
+  assert.equal(editor.runName.value(),'');
+  await click(editor,'pipelines');
+  assert.equal(editor.name.value(),'A draft chain');
+  assert.equal(editor.runName.value(),'Özel Şema / 3D');
+  assert.equal(editor.pipeline.nodes[0].name,'Game asset · Image to GLB');
+  await click(editor,'team-mode');
+  assert.equal(editor.goal.value(),'Review the concept');
+});
+
+test('pipeline snapshots keep workflow boundaries, exclude the brief and do not rewrite source recipes',async t=>{
+  const {editor}=flowFixture(t);
+  await click(editor,'rrig');
+  await click(editor,'rig-input');
+  editor.stepEditor.path.set_value('example/hero.glb');
+  await click(editor,'step-save');
+  await click(editor,'save');
+  const source=structuredClone(world.shared.get('octopus.recipes'));
+  await click(editor,'pipelines');
+  await click(editor,'pipeline-empty');
+  editor.name.set_value('Hero pipeline');
+  editor.task.set_value('Private brief');
+  await click(editor,'pipeline-recipe0');
+  await click(editor,'pipeline-add');
+  await click(editor,'pipeline-recipe2');
+  await click(editor,'pipeline-step0');
+  assert.equal(editor.stepEditor.path.value(),'');
+  assert.equal(editor.stepEditor.rig,true);
+  editor.stepEditor.note.set_value('Place joints at the armor seams.');
+  await click(editor,'step-save');
+  await click(editor,'save');
+  const saved=world.shared.get('octopus.pipelines')[0];
+  assert.deepEqual(saved.pipeline.nodes.map(n=>[n.start,n.count,n.input,n.output]),[[0,3,'task','glb'],[3,1,'glb','glb']]);
+  assert.equal(saved.steps[3].io.value,'');
+  assert.equal(saved.steps[3].note,'Place joints at the armor seams.');
+  assert.equal(saved.task,undefined);
+  assert.deepEqual(world.shared.get('octopus.recipes'),source);
+  await click(editor,'workflow-left');
+  assert.throws(()=>editor.config(),/preceding stage/);
+  await click(editor,'pipeline-'+saved.id);
+  assert.equal(editor.task.value(),'');
+  assert.deepEqual(editor.config().steps,saved.steps);
+  await click(editor,'workflow-1');
+  await click(editor,'workflow-refresh');
+  assert.equal(editor.config().steps[3].note,source[0].steps[0].note);
+  assert.equal(editor.config().steps[3].io.value,'');
+  editor.name.set_value('Copy');
+  await click(editor,'copy');
+  const [copy,original]=world.shared.get('octopus.pipelines');
+  assert.notEqual(copy.pipeline.id,original.pipeline.id);
+  assert.equal(copy.pipeline.id,copy.id);
+  await click(editor,'workflow-1');
+  await click(editor,'workflow-remove');
+  await click(editor,'save');
+  assert.match(editor.message,/two workflows/);
+  assert.equal(world.shared.get('octopus.pipelines')[0].pipeline.nodes.length,2);
+});
+
+test('Auto sends the actual output of the last modeling job to the rig workflow only after success',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  const calls=[];
+  world.exec=(bin,args)=>{
+    if (args.at(-2)==='check') return {code:0,stdout:'Ready'};
+    calls.push(JSON.parse(args.at(-2)));
+    return reply({address:'t'+calls.length,state:'live'});
+  };
+  await click(editor,'pipelines');
+  editor.task.set_value('Articulated robot');
+  await click(editor,'run');
+  report(0,'Planned');await advance();
+  report(0,'Image ready');await advance();
+  const actual=current().rounds[2][0].id;
+  await advance();
+  assert.equal(calls.length,3);
+  report(0,'Missing mesh',{error:'No model.glb'});await advance();
+  assert.equal(current().paused,true);
+  assert.equal(calls.length,3);
+  report(0,'Ignore this text path: somewhere/other.glb');
+  await click(editor,'pause-auto');await advance();
+  assert.equal(calls[3].source.job,actual);
+  assert.deepEqual(calls.map(c=>c.output.folder),Array(4).fill('Articulated Robot'));
+  assert.deepEqual(calls.map(c=>c.output.stage),['01 - Planner','02 - Designer','03 - Developer','04 - Rigger']);
+  assert.deepEqual(calls[3].source.output,calls[2].output);
+  assert.equal(calls[3].io.rig,true);
+  assert.equal(calls[3].source.io.filename,'model.glb');
+  assert.equal(current().pipeline.nodes.length,2);
+  report(0,'Rig built');await advance();
+  assert.equal(current().finished,true);
+  assert.equal(render(editor).handlers.has('rig-result'),false);
+  await click(editor,'clone');
+  assert.equal(editor.pipeline.nodes[1].steps[0].io.rig,true);
+});
+
+test('a manual pipeline keeps its final node open until every report is final',async t=>{
+  const {editor,current,report}=flowFixture(t);
+  await click(editor,'pipelines');
+  await click(editor,'pipeline-empty');
+  editor.name.set_value('Review chain');
+  editor.task.set_value('Compare the proposals');
+  editor.pipeline.add({name:'First',steps:[step(0,'plan'),step(0,'reviewer','',true)]});
+  editor.pipeline.add({name:'Second',steps:[step(0,'test')]});
+  await click(editor,'run');
+  assert.deepEqual(current().pipeline.nodes.map(n=>n.start),[0,1]);
+  report(0,'Plan');report(1,'Review');
+  await click(editor,'read');
+  await click(editor,'advance');
+  report(0,'Interim',{provisional:true});
+  await click(editor,'read');
+  assert.match(editor.message,/Waiting for final/);
+  assert.ok(!current().finished);
+  report(0,'Tests complete');
+  await click(editor,'read');
+  assert.equal(current().finished,true);
+  assert.match(editor.output.value(),/Tests complete/);
+});
+
+test('Rig this model targets the exact completed GLB without dispatching another job',async t=>{
+  const {editor,current,report,advance}=flowFixture(t);
+  const calls=[];
+  world.exec=(bin,args)=>{
+    if (args.at(-2)==='check') return {code:0,stdout:'Ready'};
+    calls.push(JSON.parse(args.at(-2)));
+    return reply({address:'t'+calls.length,state:'live'});
+  };
+  await click(editor,'rmodel');
+  editor.task.set_value('Crane');
+  await click(editor,'run');
+  assert.equal(render(editor).handlers.has('rig-result'),false);
+  for(const text of ['Plan','Drawing','Model']) { report(0,text);await advance(); }
+  await click(editor,'rig-result');
+  const path='octopus-output/Crane/03 - Developer/model.glb';
+  assert.equal(editor.config().steps[0].io.value,path);
+  await click(editor,'rrig');
+  await click(editor,'rig-latest');
+  assert.equal(editor.config().steps[0].io.value,path);
+  assert.equal(calls.length,3);
 });
 
 test('Mission Control can change a queued CLI without touching the current launch or saved recipe',async t=>{

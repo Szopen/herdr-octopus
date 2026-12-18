@@ -10,12 +10,12 @@ import { roleIds, roles } from './runtime/roles.mjs';
 const source = path.dirname(fileURLToPath(import.meta.url));
 const runtimeFiles = ['bridge.ts', 'access.mjs', 'team.ts', 'dispatch.mjs', 'sync.mjs', 'agent.mjs', 'mcp.mjs', 'git.mjs', 'report.mjs',
   'roles.mjs', 'agents/meta.mjs', 'agents/index.mjs', 'agents/omp.mjs', 'agents/claude.mjs', 'wand.mjs',
-  'model-studio.mjs', 'studio-export.mjs', 'batch.mjs'];
+  'outputs.mjs', 'model-studio.mjs', 'studio-export.mjs', 'rig.mjs', 'batch.mjs'];
 const automations = ['octopus-daily.md', 'octopus-review.md', 'octopus-test-plan.md'];
 const mods = {
   octopus: ['mod.json', 'main.js', 'flow.js', 'models.js', 'team.js', 'ui.js', 'model-picker.js',
     'profile-editor.js', 'profiles.js', 'role-editor.js', 'roster.js', 'stages.js', 'sync.js', 'runner.js', 'wand.js',
-    'external.js', 'cli-editor.js', 'batch.js', 'step-editor.js'],
+    'external.js', 'cli-editor.js', 'batch.js', 'step-editor.js', 'pipeline.js'],
   'octopus-fleet': ['mod.json', 'main.js'],
   'octopus-overview': ['mod.json', 'main.js', 'graph.js', 'spinner.svg'],
 };

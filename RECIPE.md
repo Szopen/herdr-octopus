@@ -6,11 +6,11 @@ Open a project, select a team of coding agents and decide which work can run in 
 
 ## What you see
 
-- A 1,000 × 700 overlay using the active Herdr theme, 12 px body text and a 19 px title. A 222 px library on the left holds New flow, favorite projects, agent types, previous runs, saved flows and starter flows. Fleet and Automations stay at the bottom.
-- On the right: separate Team and Staged flow modes, machine selection, project path and model. Team shows member cards and an optional goal addressed only to the manager. Staged flow shows save controls, a shared task and a scrolling list of steps with stage numbers, targets, roles, models and instructions. Keep setup checks and launch actions at the bottom.
-- Replace the editor in place with the agent type library, profile editor, model picker, sync confirmation or run monitor. Keep the library visible. In the monitor, show the task, agent rows, an editable report and the next stage.
+- A 1,000 × 700 overlay using the active Herdr theme, 12 px body text and a 19 px title. Switch between Agents, Flows and Pipelines without losing a draft. The 222 px library on the left shows only the current tab’s projects, templates or runs.
+- Agents shows favorite projects, member cards and an optional goal addressed only to the manager. Fleet and Automations stay at the bottom. Flows shows a scrolling list of stages with targets, roles, models and instructions. Pipelines connects workflows as nodes and shows the selected node’s agents. Keep setup checks and launch actions at the bottom.
+- Replace the editor in place with the agent type library, profile editor, model picker, sync confirmation or run monitor. Keep the library visible. Show the run title, task folder, agent rows, editable report and next stage. Generated files for a run share one task folder per machine, with separate step directories.
 - Fleet is a 950 × 620 overlay. Show up to three machine cards per page with online indicators, available memory, installed agents and versions, live agents, project list, Git status and launch controls.
-- Overview is a 1,060 × 680 live diagram. Show status totals above tabs for live activity, flow runs, teams and an editor preview. Draw arrows between stages, joining parallel results before the next fork. Draw team membership separately from flow dependencies. Give each 196 × 82 card its role, machine, terminal address and state.
+- Overview is a 1,060 × 680 live diagram. Show status totals above tabs for live activity, agents, flows, pipelines and an editor preview. Draw arrows between stages, joining parallel results before the next fork. Draw team membership separately from flow dependencies. Give each 196 × 82 card its role, machine, terminal address and state.
 
 ## How it behaves
 

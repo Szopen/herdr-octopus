@@ -12,10 +12,11 @@ Run a team of coding agents from [Herdr Desktop](https://herdr.dev/): [Oh My Pi]
 
 | What you want to do | Choose | Where work runs |
 | --- | --- | --- |
-| Let a manager split a goal and ask for revisions | **Team** | Up to eight agents on one local or remote computer |
-| Review each handoff or advance on final reports | **Staged flow** → manual or **Auto** | One selected computer for every step |
+| Let a manager split a goal and ask for revisions | **Agents** | Up to eight agents on one local or remote computer |
+| Review each handoff or advance on final reports | **Flows** → manual or **Auto** | One selected computer for every step |
+| Connect workflows and edit their nodes | **Pipelines** | One machine for the entire pipeline |
 | Repeat the procedure with feedback from the last stage | **Loop** with manual review or **Auto** | Single machine or distributed |
-| Run independent reviews on different computers | **Staged flow → Distributed** | Only the computers assigned to steps |
+| Run independent reviews on different computers | **Flows → Distributed** | Only the computers assigned to steps |
 | Keep working files available on other machines | **Project sync** | Optional, separate from where agents run |
 
 A second computer is never required. Connecting a machine does not assign work to it. Installing Octopus starts no agents, automations or file synchronization.
@@ -75,7 +76,7 @@ Every role runs on the agent you choose for it. The default comes from the machi
 
 ### External CLI agents and AGY images
 
-In **Team**, select the machine and project folder, then **CLI agents → AGY Image**. Install and sign in to Antigravity CLI (`agy`) on that machine first. Optionally choose **AGY models**, enter an image brief, and click **Launch**. For example: “Generate a square game icon of a brass compass on a navy background, no text.” Review the result in the AGY tab. The preset requests a real image in AGY’s conversation artifacts and its file path, not a project edit. Image availability and charges depend on the account and model.
+In **Agents**, select the machine and project folder, then **CLI agents → AGY Image**. Install and sign in to Antigravity CLI (`agy`) on that machine first. Optionally choose **AGY models**, enter an image brief, and click **Launch**. For example: “Generate a square game icon of a brass compass on a navy background, no text.” Review the result in the AGY tab. The preset requests a real image in AGY’s conversation artifacts and its file path, not a project edit. Image availability and charges depend on the account and model.
 
 For another interactive agent choose **+ Custom**. Enter its name, executable on the selected computer (native `.exe` on Windows), arguments as a JSON array, and optional instructions. Use exactly one `"{prompt}"` element, for example `["--prompt-interactive","{prompt}"]`. Octopus passes the instructions and task as a single argument without a shell. **Save preset** remembers the configuration for that machine, not the task. Do not store secrets in arguments or instructions.
 
@@ -87,7 +88,9 @@ Only use trusted programs. External agents use their own permissions, skills, ho
 
 ![A seven-agent team on the studio computer, with one manager connected directly to six specialists](team.png)
 
-**Let the manager coordinate.** Select **Team**, one machine and a project folder. Add the roles you need under **Edit team**. Enter one goal and click **Send to Manager**, or leave it blank and click **Open team** to work in tabs. Only the manager gets the goal. The manager can give different assignments to any or all teammates at once, skip roles, wait for a dependency and ask for revisions. The order of cards is not an execution order. Tool approvals still happen in the relevant terminal.
+Workshop keeps separate libraries for **Agents**, **Flows** and **Pipelines**. Switching tabs keeps your draft in each tab until you close Workshop. Save a flow or pipeline before closing to reuse it later.
+
+**Let the manager coordinate.** Select **Agents**, one machine and a project folder. Add the roles you need under **Edit team**. Enter one goal and click **Send to Manager**, or leave it blank and click **Open team** to work in tabs. Only the manager gets the goal. The manager can give different assignments to any or all teammates at once, skip roles, wait for a dependency and ask for revisions. The order of cards is not an execution order. Tool approvals still happen in the relevant terminal.
 
 > Have Storyteller draft the tutorial and Designer check the layout in parallel. Send the agreed copy to Developer, then ask Reviewer to check it.
 
@@ -100,7 +103,7 @@ The manager’s `team` tool can only address the selected peers on this machine.
 
 </details>
 
-**Already saved a flow?** Select one machine, then **Use flow as team** and confirm. This replaces the project roster and the matching profiles, copies step notes into the role instructions, and enables the manager’s `team` tool. It starts no agents and leaves the staged flow intact. Use 2–8 distinct project roles including Agent Manager; the text-only Second Opinion is not a project role. Choose **Staged flow** when you want to review each handoff yourself.
+**Already saved a flow?** Select one machine, then **Use flow as team** and confirm. This replaces the project roster and the matching profiles, copies step notes into the role instructions, and enables the manager’s `team` tool. It starts no agents and leaves the staged flow intact. Use 2–8 distinct project roles including Agent Manager; the text-only Second Opinion is not a project role. Choose **Flows** when you want to review each handoff yourself.
 
 ### Mission Control
 
@@ -109,7 +112,7 @@ Choose **Mission Control** in Octopus to open the graph in a regular Herdr tab. 
 Select a card to inspect its status, focus or peek at a live terminal, or edit an Octopus profile and its skills. A spinning ring means **Working**; **Needs input** means the agent is waiting for you. Independent terminals have no Octopus profile. A team edit applies to new sessions; choose **+ New team** to use it immediately without interrupting the old one. Editing an upcoming step pauses Auto. Save the change and resume in the run monitor. A step with no remaining launches opens a copy for a future run. No edit changes a running agent’s permissions.
 
 - **Flows** shows a run from left to right. Parallel branches meet before the next stage. Queued steps have dashed outlines. Opening Overview from a run selects that run; the editor also offers **Flow preview** without starting any agents.
-- **Teams** connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
+- **Agents** shows independent agents and connects each manager to the team’s live members. These arrows show team structure, not a claim that messages were sent.
 - **Back** returns to the underlying panel in overlay mode. Status comes from Herdr. Herdr can change Done to Idle after you view the terminal. Use **Collect reports** in the run monitor to review actual results.
 
 ### Customize the team
@@ -150,13 +153,25 @@ The original **+ 3D model flow** still works. Choose **Edit as staged flow** the
 
 Enter the object description and choose **Start first stage**. Keep Mission Control open for Auto. A read-only Codex planner writes the specification. AGY uses its built-in image generator and must return a new conversation artifact; its CLI does not expose a separate Nano Banana version selector. Codex receives the image itself, builds `model.mjs`, and runs `node export.mjs` inside its workspace-write sandbox. Octopus checks the exported `model.glb` for embedded geometry before reporting success. Collect the last report for the output paths. The flow stops on a missing reference or failed export. Review generated code before running it outside the sandbox.
 
+### Model to Rig and connected workflows
+
+Choose **Rig this model** on a completed model run, or **Starter flows → Model to Rig** and select **Latest model** or **Change input**. Use a static, self-contained GLB in the selected workspace. Describe what should move, then start the stage. Codex inspects the rest pose and writes a joint plan (`rig.json`). Octopus binds the meshes and checks the skeleton and weights before publishing `rigged.glb` in a new job folder. The input is unchanged. Rigging adds bones and skinning, not animation clips.
+
+In **Pipelines**, **Image → Model → Rig** connects the modeling and rigging workflows. Choose one host and workspace for the entire pipeline. **New pipeline** lets you connect other starters and saved flows. Select a workflow node to edit its agents, reorder it or remove it. Each added workflow is a copy; changing it does not edit the original. **Reload saved** replaces that node’s settings with the latest saved version.
+
+For a file handoff the first step uses the preceding workflow’s matching output instead of a saved file path. For text, choose **Previous**. The pipeline’s Auto setting replaces individual Auto and Loop settings.
+
+**Save** keeps the nodes, settings and workspace, not the task. **Preview** shows the connections without starting agents. **Check setup** checks the host, then **Start pipeline** runs the stages. Keep a Mission Control tab open for Auto. In **Mission Control → Pipelines**, select a workflow node to see its agent cards and open a terminal. A failed stage pauses Auto before the next workflow starts.
+
 ### Build a reusable flow
 
 Choose **New flow** or edit a starter. Add a stage or parallel step, click its number to change grouping, and move or remove rows. Equal numbers run together. A stage permits up to four parallel readers. Agents with write, shell or language-server tools run in a stage of their own. Saving stores step settings and paths, not the shared task. Archiving a run does not close its terminals.
 
 Click the role to change it, or the agent beside it to configure the step. **Managed → Edit managed profile** opens OMP or Claude Code settings, including tools and skills. **Codex**, **AGY** and **Custom CLI** run one step at a time with their own permissions and billing. Use a trusted non-interactive executable that prints its answer and exits. Give it a JSON argument list such as `["--prompt","{prompt}","--out","{output}"]`. Placeholders occupy whole arguments; `{input}` and `{model}` are also available. Never put credentials in saved arguments. Second Opinion stays managed and text-only.
 
-Every step receives the task. **Previous** adds the last stage’s reports; **Task only** omits them; **Text** adds fixed text instead. For an image, code, GLB or other file, enter a project-relative path or leave it blank to use the preceding stage’s matching output on the same computer. File inputs include the previous reports too. File outputs go under `octopus-output/<job ID>/` in the project. The filename must not contain folders. Managed steps need the corresponding read or write permissions. CLI and file settings cannot be converted into a team.
+Every step receives the task. **Previous** adds the last stage’s reports; **Task only** omits them; **Text** adds fixed text instead. For an image, code, GLB or other file, enter a project-relative path or leave it blank to use the preceding stage’s matching output on the same computer. File inputs include the previous reports too. The output filename must not contain folders. Managed steps need the corresponding read or write permissions. CLI and file settings cannot be converted into a team.
+
+**Run title** defaults to a short title from the task. Override it before starting if the task is sensitive or the title is too broad. The title is not part of the saved template. Workshop and Mission Control show the title and output location. Generated files for all workflows in a run share `octopus-output/<title>/` on each target machine. Steps have numbered folders such as `03 - Developer` and `04 - Rigger`; another run with the same title gets ` - 2` instead of replacing anything. **Rig this model** keeps the follow-up rig inside the model’s task folder. For an older completed run, **Organize outputs** copies its files into a named folder without breaking old paths.
 
 ## Connect more computers
 
@@ -200,7 +215,7 @@ Octopus runs local programs and can run programs on selected remote hosts throug
 
 ## Troubleshooting and verification
 
-- **The manager only writes a plan:** use **Team**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
+- **The manager only writes a plan:** use **Agents**, not a Manager step in a staged flow. Check that the manager’s card shows **Dispatch**, that the team includes a peer and that the manager has the `team` tool. After changing profiles, choose **+ New team** to load them.
 - **An existing team still shows an old tool error:** agents load their tools at startup. Start a new team after upgrading, or restart the affected sessions. Before resending a task, check the recipient’s status and terminal to avoid duplicate work.
 - **No model or missing skill:** check that agent’s sign-in on the target; for OMP, also run `omp models --json --no-extensions` there. Refresh the picker or reselect the skill there. Skills are resolved on that host, not transferred.
 - **An agent is missing from the picker:** it was not found on that computer at install time, or it is older than its minimum version (the installer prints a warning). Install or update it, sign in, and run the installer again with the same options.
